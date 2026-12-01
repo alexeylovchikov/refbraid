@@ -1207,4 +1207,6 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("Dock Unpinned", "Незакреплённая панель"),
     ("Stay open until it is closed", "Остаётся открытой, пока её не закроют"),
     ("Hide as soon as something outside the panel is clicked", "Скрывается, как только щёлкнули за пределами панели"),
+    ("Undock", "Открепить"),
+    ("Open over the log without moving it, and hide as soon as something outside the panel is clicked", "Открывается поверх журнала, не сдвигая его, и скрывается, как только щёлкнули за пределами панели"),
 ];

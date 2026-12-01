@@ -1234,6 +1234,11 @@ impl App {
                 if view.contains("commit") || view.contains("stash") {
                     app.show_commit = true;
                 }
+                // The Commit panel in the Undock mode, over the log.
+                if view.contains("floatdock") {
+                    app.show_commit = true;
+                    app.settings.dock_undocked.insert("commit".into());
+                }
                 // Amend checked: the last commit's files under the changes, its message below.
                 if view.contains("amending") {
                     app.show_commit = true;
@@ -3973,8 +3978,17 @@ impl App {
                 });
         }
 
+        // The room under the title bar and the tabs; an undocked panel opens over it, from where
+        // it would stand docked, and the docks before it keep their place.
+        let room = ui.available_rect_before_wrap();
+        let mut floating: Vec<(crate::chrome::Dock, f32)> = vec![];
+        use crate::chrome::{Dock, DockMode};
+        let docked = |app: &App, d: Dock| app.dock_mode(d) != DockMode::Undocked;
         // Favorites sit at the far left, before the Commit panel.
-        if self.show_favorites {
+        if self.show_favorites && !docked(self, Dock::Favorites) {
+            floating.push((Dock::Favorites, ui.available_rect_before_wrap().left()));
+        }
+        if self.show_favorites && docked(self, Dock::Favorites) {
             let w = if self.settings.favorites_width > 0.0 { self.settings.favorites_width } else { 300.0 };
             let r = egui::Panel::left("favorites")
                 .default_size(w)
@@ -3991,7 +4005,10 @@ impl App {
         }
         // The files of the branch come next.
         self.files_tick();
-        if self.show_files {
+        if self.show_files && !docked(self, Dock::Files) {
+            floating.push((Dock::Files, ui.available_rect_before_wrap().left()));
+        }
+        if self.show_files && docked(self, Dock::Files) {
             let w = if self.settings.files_width > 0.0 { self.settings.files_width } else { 280.0 };
             let r = egui::Panel::left("files")
                 .default_size(w)
@@ -4013,7 +4030,11 @@ impl App {
                 ui.painter().hline(top.x_range(), top.top() + 0.5, Stroke::new(1.0, theme::BORDER()));
             }
         } else {
-            if self.show_commit {
+            if self.show_commit && !docked(self, Dock::Commit) {
+                floating.push((Dock::Commit, ui.available_rect_before_wrap().left()));
+            }
+            let fav_docked = self.show_favorites && docked(self, Dock::Favorites);
+            if self.show_commit && docked(self, Dock::Commit) {
                 let w = if self.settings.commit_width > 0.0 { self.settings.commit_width } else { 390.0 };
                 let r = egui::Panel::left("commit")
                     .default_size(w)
@@ -4026,7 +4047,7 @@ impl App {
                             .stroke(Stroke::new(1.0, theme::BORDER()))
                             // Next to Favorites the two panels' borders would stand side by
                             // side and make that splitter wider than the others: they share one.
-                            .outer_margin(egui::Margin { left: if self.show_favorites { -1 } else { 0 }, ..Default::default() }),
+                            .outer_margin(egui::Margin { left: if fav_docked { -1 } else { 0 }, ..Default::default() }),
                     )
                     .show(ui, |ui| self.commit_panel(ui));
                 docks.push((crate::chrome::Dock::Commit, r.response.rect));
@@ -4040,6 +4061,13 @@ impl App {
             // a line under the title bar's own), so the tops line up.
             let top = r.response.rect;
             ui.painter().hline(top.x_range(), top.top() + 0.5, Stroke::new(1.0, theme::BORDER()));
+        }
+        // Undocked panels over the rest, side by side when there are several.
+        let mut after = room.left();
+        for (d, x) in floating {
+            let r = self.undocked_dock(&ctx, d, x.max(after), room);
+            after = r.right();
+            docks.push((d, r));
         }
         self.hide_unpinned_docks(&ctx, &docks, stripe);
 

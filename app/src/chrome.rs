@@ -1211,6 +1211,15 @@ pub enum Dock {
     Commit,
 }
 
+/// How a dock is shown: beside the log for good, beside it until it loses the focus, or over
+/// the log until it loses the focus.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DockMode {
+    Pinned,
+    Unpinned,
+    Undocked,
+}
+
 impl Dock {
     /// The name the settings keep it by.
     pub fn key(self) -> &'static str {
@@ -1246,32 +1255,55 @@ impl App {
         }
     }
 
-    pub fn dock_unpinned(&self, d: Dock) -> bool {
-        self.settings.dock_unpinned.contains(d.key())
+    pub fn dock_mode(&self, d: Dock) -> DockMode {
+        if self.settings.dock_undocked.contains(d.key()) {
+            DockMode::Undocked
+        } else if self.settings.dock_unpinned.contains(d.key()) {
+            DockMode::Unpinned
+        } else {
+            DockMode::Pinned
+        }
     }
 
-    /// The ⋮ button of a dock's header: View Mode → Dock Pinned / Dock Unpinned.
+    pub fn set_dock_mode(&mut self, d: Dock, mode: DockMode) {
+        let k = d.key().to_string();
+        self.settings.dock_unpinned.remove(&k);
+        self.settings.dock_undocked.remove(&k);
+        match mode {
+            DockMode::Pinned => {}
+            DockMode::Unpinned => {
+                self.settings.dock_unpinned.insert(k);
+            }
+            DockMode::Undocked => {
+                self.settings.dock_undocked.insert(k);
+            }
+        }
+        if self.screenshot.is_none() {
+            self.settings.save();
+        }
+    }
+
+    /// Whether the dock hides when it loses the focus (Unpinned and Undock).
+    pub fn dock_autohides(&self, d: Dock) -> bool {
+        self.dock_mode(d) != DockMode::Pinned
+    }
+
+    /// The ⋮ button of a dock's header: View Mode → Dock Pinned / Dock Unpinned / Undock.
     pub fn dock_options(&mut self, ui: &mut Ui, d: Dock) {
         let b = theme::icon_button_sized(ui, Icon::Dots, tr("Options"), 22.0, false, true);
         egui::Popup::menu(&b).show(|ui| {
             ui.set_min_width(180.0);
             ui.menu_button(tr("View Mode"), |ui| {
                 ui.set_min_width(170.0);
-                let unpinned = self.dock_unpinned(d);
-                for (label, tip, want) in [
-                    ("Dock Pinned", "Stay open until it is closed", false),
-                    ("Dock Unpinned", "Hide as soon as something outside the panel is clicked", true),
+                let now = self.dock_mode(d);
+                for (label, tip, mode) in [
+                    ("Dock Pinned", "Stay open until it is closed", DockMode::Pinned),
+                    ("Dock Unpinned", "Hide as soon as something outside the panel is clicked", DockMode::Unpinned),
+                    ("Undock", "Open over the log without moving it, and hide as soon as something outside the panel is clicked", DockMode::Undocked),
                 ] {
-                    let mark = if unpinned == want { "✓  " } else { "     " };
+                    let mark = if now == mode { "✓  " } else { "     " };
                     if ui.add(egui::Button::new(format!("{mark}{}", tr(label))).frame_when_inactive(false)).on_hover_text(tr(tip)).clicked() {
-                        if want {
-                            self.settings.dock_unpinned.insert(d.key().to_string());
-                        } else {
-                            self.settings.dock_unpinned.remove(d.key());
-                        }
-                        if self.screenshot.is_none() {
-                            self.settings.save();
-                        }
+                        self.set_dock_mode(d, mode);
                         ui.close();
                     }
                 }
@@ -1279,11 +1311,73 @@ impl App {
         });
     }
 
+    /// A dock in the Undock mode: drawn over the log in a layer of its own, from `left` to its
+    /// remembered width, the full height of `room`; its right edge can be dragged. Gives back
+    /// where it is.
+    pub fn undocked_dock(&mut self, ctx: &egui::Context, d: Dock, left: f32, room: egui::Rect) -> egui::Rect {
+        let (saved, default, min) = match d {
+            Dock::Favorites => (self.settings.favorites_width, 300.0, 220.0),
+            Dock::Files => (self.settings.files_width, 280.0, 200.0),
+            Dock::Commit => (self.settings.commit_width, 390.0, 280.0),
+        };
+        let most = (room.right() - left - 120.0).max(min);
+        let w = if saved > 0.0 { saved } else { default }.clamp(min, most);
+        let rect = egui::Rect::from_min_size(pos2(left, room.top()), egui::vec2(w, room.height()));
+        let mut width: Option<(f32, bool)> = None;
+        egui::Area::new(egui::Id::unique(("undocked", d.key())))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let shadow = egui::epaint::Shadow { offset: [3, 0], blur: 14, spread: 0, color: Color32::from_black_alpha(if theme::is_light() { 45 } else { 110 }) };
+                ui.painter().add(shadow.as_shape(rect, 0.0));
+                ui.painter().rect(rect, 0.0, theme::BG(), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(1.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                inner.set_clip_rect(rect);
+                match d {
+                    Dock::Favorites => self.favorites_panel(&mut inner),
+                    Dock::Files => self.files_panel(&mut inner),
+                    Dock::Commit => self.commit_panel(&mut inner),
+                }
+                // The right edge widens and narrows it, like the splitter of a docked panel.
+                let grip = egui::Rect::from_min_max(pos2(rect.right() - 3.0, rect.top()), pos2(rect.right() + 3.0, rect.bottom()));
+                let g = ui.interact(grip, ui.scope_id().with("width"), Sense::drag());
+                if g.hovered() || g.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if g.dragged() {
+                    if let Some(p) = ui.ctx().pointer_interact_pos() {
+                        width = Some(((p.x - left).clamp(min, most).round(), false));
+                    }
+                }
+                if g.drag_stopped() {
+                    width = Some((w, true));
+                }
+                ui.expand_to_include_rect(rect);
+            });
+        if let Some((w, done)) = width {
+            let slot = match d {
+                Dock::Favorites => &mut self.settings.favorites_width,
+                Dock::Files => &mut self.settings.files_width,
+                Dock::Commit => &mut self.settings.commit_width,
+            };
+            *slot = w;
+            if done && self.screenshot.is_none() {
+                self.settings.save();
+            }
+        }
+        rect
+    }
+
     /// After the panels are laid out, the unpinned docks lose the focus and hide when another
     /// dock is opened, a tab comes to the front (a diff or a file opened from the dock, the
     /// console), or the window is clicked outside them. The click hides them when the button
     /// is let go, so the layout does not move under the press.
     pub fn hide_unpinned_docks(&mut self, ctx: &egui::Context, shown: &[(Dock, egui::Rect)], stripe: egui::Rect) {
+        // A screenshot shows what it was asked to, whatever the pointer of the desktop does.
+        if self.screenshot.is_some() && !cfg!(test) {
+            return;
+        }
         let now: Vec<Dock> = shown.iter().map(|x| x.0).collect();
         let opened: Vec<Dock> = now.iter().copied().filter(|d| !self.docks_before.iter().any(|b| b.0 == *d)).collect();
         let hide: Vec<Dock> = if !opened.is_empty() {
@@ -1305,7 +1399,7 @@ impl App {
             }
         };
         for d in hide {
-            if self.dock_unpinned(d) {
+            if self.dock_autohides(d) {
                 self.hide_dock(d);
             }
         }
@@ -1335,6 +1429,7 @@ mod dock_tests {
         let mut s = crate::settings::Settings::default();
         assert!(s.dock_unpinned.is_empty());
         s.dock_unpinned.insert(Dock::Commit.key().into());
+        assert!(s.dock_undocked.is_empty());
         assert!(s.dock_unpinned.contains("commit") && !s.dock_unpinned.contains(Dock::Files.key()));
     }
 
@@ -1360,6 +1455,9 @@ mod dock_tests {
         let ctx = egui::Context::default();
         crate::theme::setup(&ctx);
         let mut app = App::new(&ctx, Some(t.dir.clone()), Some(t.dir.join("no-screenshot.png")));
+        // Whatever the settings of this computer say: every panel pinned.
+        app.settings.dock_unpinned.clear();
+        app.settings.dock_undocked.clear();
         app.show_commit = true;
         let (inside, stripe, log) = (egui::pos2(200.0, 400.0), egui::pos2(18.0, 500.0), egui::pos2(1000.0, 400.0));
         // Pinned (the default): a click in the log leaves it open.
@@ -1385,5 +1483,15 @@ mod dock_tests {
         app.show_favorites = true;
         click(&ctx, &mut app, egui::pos2(100.0, 400.0));
         assert!(app.show_favorites && !app.show_commit);
+        // Undock: over the log, which keeps its width; it hides like an unpinned one.
+        app.show_favorites = false;
+        app.set_dock_mode(Dock::Commit, DockMode::Undocked);
+        assert_eq!((app.dock_mode(Dock::Commit), app.settings.dock_unpinned.contains("commit")), (DockMode::Undocked, false));
+        app.show_commit = true;
+        click(&ctx, &mut app, inside);
+        let (_, over) = *app.docks_before.iter().find(|d| d.0 == Dock::Commit).expect("the undocked panel");
+        assert_eq!(over.left(), 36.0, "it starts at the stripe");
+        assert_eq!(click(&ctx, &mut app, inside), (true, true));
+        assert_eq!(click(&ctx, &mut app, log), (true, false));
     }
 }

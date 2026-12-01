@@ -182,6 +182,8 @@ pub struct Settings {
     /// The side panels (docks) of the left stripe set to Dock Unpinned: they hide as soon as
     /// something else is clicked. By their names: "favorites", "files", "commit".
     pub dock_unpinned: std::collections::BTreeSet<String>,
+    /// The docks set to Undock: drawn over the log instead of beside it, hidden like unpinned ones.
+    pub dock_undocked: std::collections::BTreeSet<String>,
     /// External diff / merge tools (Settings → Tools → Diff & Merge Tools).
     pub ext_enabled: bool,
     pub ext_tools: Vec<ExtTool>,
@@ -396,6 +398,8 @@ impl Settings {
                 s.title_tint = parse_hex_color(v);
             } else if let Some(v) = line.strip_prefix("unpinned=") {
                 s.dock_unpinned = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+            } else if let Some(v) = line.strip_prefix("undocked=") {
+                s.dock_undocked = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
             } else if line == "titlebar=builtin" {
                 s.builtin_title_bar = true;
             } else if line == "titlebar=system" {
@@ -592,6 +596,9 @@ impl Settings {
         out.push_str(if self.builtin_title_bar { "titlebar=builtin\n" } else { "titlebar=system\n" });
         if !self.dock_unpinned.is_empty() {
             out.push_str(&format!("unpinned={}\n", self.dock_unpinned.iter().cloned().collect::<Vec<_>>().join(",")));
+        }
+        if !self.dock_undocked.is_empty() {
+            out.push_str(&format!("undocked={}\n", self.dock_undocked.iter().cloned().collect::<Vec<_>>().join(",")));
         }
         if self.ext_enabled {
             out.push_str("exttools=1\n");
