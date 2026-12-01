@@ -1201,4 +1201,5 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("this system has no installer for it", "в этой системе нет программы для его установки"),
     ("the installation was cancelled", "установка отменена"),
     ("the system did not allow the installation", "система не разрешила установку"),
+    ("The last commit: Amend Commit rewrites it, its files stay in it", "Последний коммит: Amend Commit перепишет его, его файлы останутся в нём"),
 ];

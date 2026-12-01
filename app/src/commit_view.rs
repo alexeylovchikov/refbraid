@@ -369,6 +369,9 @@ enum Row {
     Group { g: Group, title: &'static str, key: String, paths: Vec<String>, open: bool },
     Folder { g: Group, key: String, label: String, depth: usize, paths: Vec<String>, open: bool },
     File { e: StatusEntry, depth: usize, g: Group, show_dir: bool },
+    /// With Amend: the last commit, whose files go into the amended one too.
+    Amended { subject: String, n: usize, open: bool },
+    AmendedFile { i: usize },
 }
 
 #[derive(Default)]
@@ -656,9 +659,18 @@ impl App {
     }
 
     fn changes_list(&mut self, ui: &mut Ui) {
+        // With Amend the files of the last commit are shown too; read again when HEAD moves.
+        if let Some(repo) = self.repo.as_mut() {
+            if !repo.amend {
+                repo.amended = None;
+            } else if repo.amended.as_ref().map(|a| a.hash.as_str()) != Some(repo.state.head_hash.as_str()) && !repo.state.head_hash.is_empty() {
+                repo.amended = crate::app::Amended::read(&repo.path);
+            }
+        }
         let groups = self.change_groups();
         let Some(repo) = self.repo.as_ref() else { return };
-        if groups.iter().all(|g| g.2.is_empty()) {
+        let amended = repo.amended.clone().filter(|a| !a.files.is_empty());
+        if groups.iter().all(|g| g.2.is_empty()) && amended.is_none() {
             ui.painter().text(
                 ui.max_rect().center(),
                 egui::Align2::CENTER_CENTER,
@@ -689,6 +701,14 @@ impl App {
                 tree_rows(items, title, *g, &self.changes_collapsed, &mut rows);
             }
         }
+        if let Some(a) = &amended {
+            let open = !self.changes_collapsed.contains("g:amended");
+            rows.push(Row::Amended { subject: a.subject.clone(), n: a.files.len(), open });
+            if open {
+                rows.extend((0..a.files.len()).map(|i| Row::AmendedFile { i }));
+            }
+        }
+        let mut amended_diff: Option<(usize, crate::app::OpenDiff)> = None;
         let unchecked = repo.unchecked.clone();
         let eol_only = repo.eol_only.clone();
         let submodules = repo.submodules.clone();
@@ -847,6 +867,63 @@ impl App {
                         if resp.clicked() {
                             fold = Some(key.clone());
                         }
+                    }
+                    Row::Amended { subject, n, open } => {
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                        let cy = r.center().y;
+                        let chev = if *open { Icon::ChevronDown } else { Icon::ChevronRight };
+                        theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 12.0, cy), vec2(12.0, 12.0)), chev, theme::TEXT_MID());
+                        theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 30.0, cy), vec2(14.0, 14.0)), Icon::Commit, theme::TEXT_MID());
+                        let font = FontId::proportional(13.0);
+                        ui.painter().text(pos2(r.left() + 42.0, cy), egui::Align2::LEFT_CENTER, subject, font.clone(), theme::TEXT());
+                        let tw = theme::text_width(ui, subject, &font);
+                        ui.painter().text(
+                            pos2(r.left() + 50.0 + tw, cy),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{n} {}", crate::i18n::plural(*n, "file", "files")),
+                            FontId::proportional(12.0),
+                            theme::TEXT_DIM(),
+                        );
+                        if resp.on_hover_text(tr("The last commit: Amend Commit rewrites it, its files stay in it")).clicked() {
+                            fold = Some("g:amended".into());
+                        }
+                    }
+                    Row::AmendedFile { i } => {
+                        let Some(f) = amended.as_ref().and_then(|a| a.files.get(*i)) else { continue };
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
+                        let cy = r.center().y;
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 0.0, theme::HOVER());
+                        }
+                        let x = r.left() + 34.0;
+                        theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(x + 8.0, cy), vec2(14.0, 14.0)), Icon::File, theme::TEXT_MID());
+                        let name = file_name(&f.path);
+                        let font = FontId::proportional(13.0);
+                        ui.painter().text(pos2(x + 20.0, cy), egui::Align2::LEFT_CENTER, &name, font.clone(), crate::app::status_color(f.status));
+                        let nw = theme::text_width(ui, &name, &font);
+                        let dir = f.path.rsplit_once('/').map(|x| x.0).unwrap_or("");
+                        let extra = match &f.old_path {
+                            Some(o) => format!("{dir}   (renamed from {o})"),
+                            None => dir.to_string(),
+                        };
+                        ui.painter().text(pos2(x + 28.0 + nw, cy), egui::Align2::LEFT_CENTER, extra.trim(), FontId::proportional(12.0), theme::TEXT_DIM());
+                        if resp.double_clicked() {
+                            amended_diff = Some((*i, crate::app::OpenDiff::DoubleClick));
+                        }
+                        let path = f.path.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button(tr("Show Diff")).clicked() {
+                                amended_diff = Some((*i, crate::app::OpenDiff::Normal));
+                            }
+                            if ui.button(tr("Show History")).on_hover_text(tr("The commits that changed this file, followed through its renames")).clicked() {
+                                history = Some(path.clone());
+                            }
+                            ui.separator();
+                            if ui.button(tr("Copy Path")).clicked() {
+                                ui.ctx().copy_text(path.clone());
+                                ui.close();
+                            }
+                        });
                     }
                     Row::File { e, depth, g, show_dir } => {
                         let (g, e) = (*g, e);
@@ -1147,6 +1224,11 @@ impl App {
         if let Some(p) = history {
             self.open_file_history(&p, None);
         }
+        if let (Some((i, how)), Some(a)) = (amended_diff, &amended) {
+            if let Some(f) = a.files.get(i) {
+                self.open_rev_file_diff(&a.hash, a.parent.as_deref(), f, how);
+            }
+        }
         if let Some(p) = lfs_track {
             self.run_lfs("LFS track", crate::lfs::track_args(&p));
         }
@@ -1306,9 +1388,15 @@ impl App {
                 ui.label(tr("Date:"));
                 theme::edit_menu(ui.add(egui::TextEdit::singleline(&mut self.commit_opts.date).hint_text("2026-11-20 14:30").desired_width(f32::INFINITY)));
             });
-            if repo.amend && !was && repo.commit_msg.trim().is_empty() {
+            // Amend brings the message of the last commit; unchecked, a message left as it was goes.
+            if repo.amend != was {
                 if let Some(p) = &path {
-                    repo.commit_msg = crate::git::run(p, &["log", "-1", "--format=%B"]).stdout.trim_end().to_string();
+                    let last = crate::git::run(p, &["log", "-1", "--format=%B"]).stdout.trim_end().to_string();
+                    if repo.amend && repo.commit_msg.trim().is_empty() {
+                        repo.commit_msg = last;
+                    } else if !repo.amend && repo.commit_msg.trim_end() == last {
+                        repo.commit_msg.clear();
+                    }
                 }
             }
             // Commit message history

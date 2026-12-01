@@ -124,6 +124,28 @@ impl Repo {
     }
 }
 
+/// The commit an amend rewrites: its hash, first parent, subject and files.
+#[derive(Clone)]
+pub struct Amended {
+    pub hash: String,
+    pub parent: Option<String>,
+    pub subject: String,
+    pub files: Vec<git::ChangedFile>,
+}
+
+impl Amended {
+    pub fn read(dir: &std::path::Path) -> Option<Amended> {
+        let out = git::run(dir, &["log", "-1", "--format=%H%x00%P%x00%s", "HEAD"]);
+        let mut f = out.stdout.trim_end().splitn(3, '\0');
+        let hash = f.next().filter(|h| out.ok && !h.is_empty())?.to_string();
+        let parent = f.next().and_then(|p| p.split_whitespace().next()).map(String::from);
+        let subject = f.next().unwrap_or("").to_string();
+        let base = parent.clone().unwrap_or_else(|| git::EMPTY_TREE.to_string());
+        let files = git::parse_name_status(&git::run(dir, &["diff", "--name-status", "-z", "-M", &base, &hash]).stdout);
+        Some(Amended { hash, parent, subject, files })
+    }
+}
+
 pub struct Repo {
     pub path: PathBuf,
     pub name: String,
@@ -150,6 +172,8 @@ pub struct Repo {
     pub stashes: Vec<git::Stash>,
     pub commit_msg: String,
     pub amend: bool,
+    /// With `amend`: the last commit, read when HEAD changes, whose files the Changes view shows.
+    pub amended: Option<Amended>,
     pub branch_filter: Option<String>,
     pub user_filter: Option<String>,
     pub date_filter: DateFilter,
@@ -356,6 +380,7 @@ impl Repo {
             stashes: vec![],
             commit_msg: String::new(),
             amend: false,
+            amended: None,
             branch_filter: None,
             user_filter: None,
             date_filter: DateFilter::All,
@@ -1199,6 +1224,14 @@ impl App {
                 }
                 if view.contains("commit") || view.contains("stash") {
                     app.show_commit = true;
+                }
+                // Amend checked: the last commit's files under the changes, its message below.
+                if view.contains("amending") {
+                    app.show_commit = true;
+                    if let Some(r) = app.repo.as_mut() {
+                        r.amend = true;
+                        r.commit_msg = git::run(&r.path, &["log", "-1", "--format=%B"]).stdout.trim_end().to_string();
+                    }
                 }
                 if view.contains("stash") {
                     app.commit_tab = CommitTab::Stash;
@@ -3285,8 +3318,15 @@ impl App {
             0 => (d.files.get(file_idx), d.parents.first()),
             k => (d.parent_files.get(k - 1).and_then(|l| l.get(file_idx)), d.parents.get(k - 1)),
         };
-        let Some(f) = f else { return };
-        let source = CompareSource::Commit { hash: d.hash.clone(), parent: parent.cloned(), path: f.path.clone(), old_path: f.old_path.clone() };
+        let Some(f) = f.cloned() else { return };
+        let (hash, parent) = (d.hash.clone(), parent.cloned());
+        self.open_rev_file_diff(&hash, parent.as_deref(), &f, how);
+    }
+
+    /// Diff of one file of a commit against its parent (none: the empty tree).
+    pub fn open_rev_file_diff(&mut self, hash: &str, parent: Option<&str>, f: &git::ChangedFile, how: OpenDiff) {
+        let Some(repo) = self.repo.as_ref() else { return };
+        let source = CompareSource::Commit { hash: hash.to_string(), parent: parent.map(String::from), path: f.path.clone(), old_path: f.old_path.clone() };
         // A double-click follows the file-type rules of Settings → Diff & Merge Tools.
         if how == OpenDiff::DoubleClick {
             if let Some(tool) = crate::external::tool_for(&self.settings, &f.path, crate::settings::ExtKind::Diff).cloned() {
@@ -3294,13 +3334,13 @@ impl App {
                 return;
             }
         }
-        let diff = git::commit_file_diff(&repo.path, &d.hash, parent.map(|s| s.as_str()), f);
+        let diff = git::commit_file_diff(&repo.path, hash, parent, f);
         let title = file_name(&f.path);
         let subtitle = format!(
             "{}  ·  {} vs {}",
             f.path,
-            short(&d.hash),
-            parent.map(|p| short(p)).unwrap_or("(empty)")
+            short(hash),
+            parent.map(short).unwrap_or("(empty)")
         );
         if let Some(i) = self.push_diff_as(title, subtitle, diff, how) {
             self.diffs[i].from_commit = true;
@@ -4306,6 +4346,25 @@ mod checkout_tests {
         let mut repo = Repo::new(dir, "t".into(), &Settings::default());
         repo.state = git::load_state(&repo.path);
         repo
+    }
+
+    #[test]
+    fn amend_shows_the_files_of_the_last_commit() {
+        let t = crate::testrepo::TestRepo::new("amended");
+        t.commit_file("a.txt", "one\n", "First");
+        t.write("src/b.rs", "fn b() {}\n");
+        t.git(&["mv", "a.txt", "c.txt"]);
+        let head = t.commit("[chore] Second");
+        let a = Amended::read(&t.dir).unwrap();
+        assert_eq!((a.hash.as_str(), a.subject.as_str()), (head.as_str(), "[chore] Second"));
+        assert_eq!(a.parent, Some(t.git(&["rev-parse", "HEAD~1"])));
+        let files: Vec<String> = a.files.iter().map(|f| format!("{} {} {:?}", f.status, f.path, f.old_path)).collect();
+        assert_eq!(files, ["R c.txt Some(\"a.txt\")", "A src/b.rs None"]);
+        // The very first commit is compared with the empty tree.
+        let t = crate::testrepo::TestRepo::new("amendroot");
+        t.commit_file("x.txt", "x\n", "Root");
+        let a = Amended::read(&t.dir).unwrap();
+        assert_eq!((a.parent, a.files.len()), (None, 1));
     }
 
     #[test]
