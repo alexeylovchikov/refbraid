@@ -903,6 +903,8 @@ pub struct App {
     pub tab_before: Option<Tab>,
     /// The tab last scrolled into sight in the tool window's tab bar.
     pub tab_revealed: Option<Tab>,
+    /// Folders handed over by programs started later (from the file manager): opened as tabs.
+    pub incoming: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub files: crate::files_view::FilesState,
     pub fav: crate::favorites_view::FavState,
     pub show_details: bool,
@@ -1071,6 +1073,7 @@ impl App {
             docks_before: vec![],
             tab_before: None,
             tab_revealed: None,
+            incoming: None,
             files: Default::default(),
             fav: Default::default(),
             show_details: true,
@@ -3946,6 +3949,13 @@ impl App {
 
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let handed: Vec<PathBuf> = self.incoming.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for p in handed {
+            self.open(&p);
+            // To the front, also from the taskbar.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.sync_theme(&ctx);
         self.remember_maximized(&ctx);
         self.poll_jobs();

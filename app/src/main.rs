@@ -49,6 +49,7 @@ mod lfs;
 mod lfs_view;
 mod ext_tools_view;
 mod split_view;
+mod single;
 mod submodule;
 mod syntax;
 mod demo;
@@ -134,6 +135,15 @@ fn main() -> eframe::Result<()> {
             _ => {
                 let s = a.strip_prefix("file://").unwrap_or(&a).to_string();
                 path = Some(PathBuf::from(percent_decode(&s)));
+            }
+        }
+    }
+
+    // A folder from the file manager goes to the program that runs already, as a tab there.
+    if screenshot.is_none() {
+        if let (Some(socket), Some(p)) = (single::socket_path(), &path) {
+            if single::hand_over(&socket, p) {
+                return Ok(());
             }
         }
     }
@@ -270,7 +280,14 @@ fn run(options: eframe::NativeOptions, path: Option<PathBuf>, screenshot: Option
         options,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(&cc.egui_ctx, path, screenshot)))
+            let listen = screenshot.is_none();
+            let mut app = app::App::new(&cc.egui_ctx, path, screenshot);
+            // Folders the programs started after this one hand over.
+            if let Some(socket) = single::socket_path().filter(|_| listen) {
+                let ctx = cc.egui_ctx.clone();
+                app.incoming = single::listen(&socket, move || ctx.request_repaint());
+            }
+            Ok(Box::new(app))
         }),
     )
 }
