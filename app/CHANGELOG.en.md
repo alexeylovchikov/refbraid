@@ -1,6 +1,17 @@
 # Changelog
 
-<!-- last-commit: 791d76c16d39e4d414b1b28e3760289a36afa1ed -->
+<!-- last-commit: a50d31455a11e82cdebe89af4fa3300391b3b247 -->
+
+## 0.8.0 — 2026-12-01
+
+### New
+- **One running program** (Linux, macOS): a folder opened while RefBraid already runs — e.g. with "Open With" in Nautilus or from the command line — opens as a tab in the running program, which comes to the front, instead of in a second window.
+- **Silent update on Windows**: in Help → **Check for Updates…** the **Install …** button downloads the MSI, checks it against `SHA256SUMS.txt` and, once the program has closed, installs it as administrator without questions (Windows asks for permission once), then starts the program again. If the installation fails, a notification says so at the next start.
+- A file of the **Files** panel opens in the quick-view tab like in the other file lists: a click shows it in a quick-view tab that is already open, a double-click opens one, and a second double-click keeps the tab. A tab with changes not saved is kept too.
+- The tabs of the Git tool window scroll sideways when they don't fit; the New tab and tab list buttons then stay at the right, and the selected tab is scrolled into sight.
+
+### Fixed
+- After an update with the MSI on Windows the shortcut could fail to find the program (Windows asked where the file was) until the installation was repeated. The installer now records the version of the program file, so an update always replaces it.
 
 ## 0.7.1 — 2026-12-01
 
