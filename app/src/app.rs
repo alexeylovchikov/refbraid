@@ -638,6 +638,8 @@ impl DiffTab {
     pub fn tab_title(&self) -> String {
         if self.edit.as_ref().is_some_and(|e| e.e.modified()) {
             format!("{} *", self.title)
+        } else if self.reading && self.preview {
+            format!("<{}>", self.title)
         } else if self.reading {
             self.title.clone()
         } else if self.preview {
@@ -3490,7 +3492,8 @@ impl App {
     pub fn push_diff_as(&mut self, title: String, subtitle: String, diff: git::DiffText, how: OpenDiff) -> Option<usize> {
         let jump = diff.rows.iter().position(|r| r.kind != git::DiffSide::Context);
         let same = self.diffs.iter().position(|d| d.subtitle == subtitle);
-        let preview = self.diffs.iter().position(|d| d.preview);
+        // A quick-view tab with changes not saved is not taken for another file.
+        let preview = self.diffs.iter().position(|d| d.preview && !d.edit.as_ref().is_some_and(|e| e.e.modified()));
         // Reuse a tab: the one already showing this diff, or the quick-view tab.
         let reuse = match how {
             OpenDiff::Normal => same,
@@ -3511,6 +3514,15 @@ impl App {
                 d.preview = false;
             }
             d.preview_followed = (how == OpenDiff::Follow).then(Instant::now);
+            // A file shown for reading gives its place to a diff: the diff's own look again.
+            if d.subtitle != subtitle && d.reading {
+                d.reading = false;
+                d.edit = None;
+                d.read_only = None;
+                d.source = None;
+                d.side_by_side = true;
+                d.collapse = true;
+            }
             if d.subtitle != subtitle {
                 d.title = title;
                 d.subtitle = subtitle;

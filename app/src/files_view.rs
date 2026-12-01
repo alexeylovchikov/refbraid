@@ -1,7 +1,7 @@
 //! The Files panel — the tree of the files git tracks in the checked-out branch — and the tab
 //! a file is opened in for reading (a double-click in the tree) and, with Edit, for editing.
 
-use crate::app::{App, Tab, file_name};
+use crate::app::{App, OpenDiff, Tab, file_name};
 use crate::files::{self, Content, Entry, Kind, Row};
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Icon};
@@ -53,11 +53,15 @@ pub struct FileTab {
     colors: Option<Vec<Vec<crate::syntax::Span>>>,
     /// The repository changed: read the file again when the tab is shown.
     pub stale: bool,
+    /// How it was asked for: a double-click opens it in the quick-view tab.
+    how: crate::app::OpenDiff,
 }
 
 enum Act {
     Toggle(String),
     Select(String),
+    /// A double-click: in the quick-view tab.
+    Quick(usize),
     Open(usize),
     Annotate(String),
     History(String),
@@ -173,21 +177,52 @@ impl App {
 
     /// Open (or bring to the front) the tab that shows a tracked file for reading.
     pub fn open_file_tab(&mut self, path: &str) {
+        self.open_file_as(path, OpenDiff::Normal);
+    }
+
+    /// A file of the Files panel, the way the other file lists open theirs: a click shows it in
+    /// the quick-view tab when there is one, a double-click opens it there, and a double-click
+    /// on the file that tab already shows keeps the tab; Normal opens a tab of its own.
+    pub fn open_file_as(&mut self, path: &str, how: OpenDiff) {
         self.files.selected = Some(path.to_string());
         // Already open for reading: that tab comes to the front, with the file read again.
         let subtitle = reading_subtitle(path);
         if let Some(i) = self.diffs.iter().position(|d| d.reading && d.subtitle == subtitle) {
-            self.tab = Tab::Diff(i);
+            let d = &mut self.diffs[i];
+            let same_gesture = d.preview_followed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(450));
+            match how {
+                OpenDiff::Follow => {}
+                OpenDiff::DoubleClick if same_gesture => {}
+                _ => d.preview = false,
+            }
+            if how != OpenDiff::Follow {
+                self.tab = Tab::Diff(i);
+            }
             self.reload_reading_tabs();
             return;
         }
         if let Some(i) = self.file_tabs.iter().position(|t| t.path == path) {
-            self.file_tabs[i].stale = true;
-            self.tab = Tab::File(i);
+            if how != OpenDiff::Follow {
+                self.file_tabs[i].stale = true;
+                self.tab = Tab::File(i);
+            }
             return;
         }
         let kind = self.files.list.iter().find(|e| e.path == path).map_or(Kind::File, |e| e.kind);
-        self.file_tabs.push(FileTab { path: path.to_string(), kind, content: None, wait: None, colors: None, stale: true });
+        if how == OpenDiff::Follow {
+            // Shown in the quick-view tab without leaving the current one: read here, it is one
+            // file (and one that is too big is not read whole).
+            if !self.diffs.iter().any(|d| d.preview) {
+                return;
+            }
+            let Some(root) = self.repo.as_ref().map(|r| r.path.clone()) else { return };
+            let content = files::read(&root, &Entry { path: path.to_string(), kind });
+            if let Some(diff) = content_diff(path, &content) {
+                self.show_read_file(path, diff, OpenDiff::Follow);
+            }
+            return;
+        }
+        self.file_tabs.push(FileTab { path: path.to_string(), kind, content: None, wait: None, colors: None, stale: true, how });
         let i = self.file_tabs.len() - 1;
         self.tab = Tab::File(i);
         // A screenshot shows the file at once: read here, not on a thread.
@@ -204,30 +239,36 @@ impl App {
     /// which knows how to show both: the text with selection, search and a text cursor, the
     /// picture in the image viewer. Returns whether it did.
     pub fn promote_file_tab(&mut self, i: usize) -> bool {
-        let diff = match self.file_tabs.get(i).and_then(|t| t.content.as_ref()) {
-            Some(Content::Text(lines)) => reading_diff(lines),
-            Some(Content::Image(bytes)) => crate::git::DiffText { images: Some(crate::git::ImagePair { path: self.file_tabs[i].path.clone(), before: None, after: Some(bytes.clone()) }), ..Default::default() },
-            _ => return false,
-        };
+        let Some(t) = self.file_tabs.get(i) else { return false };
+        let Some(diff) = t.content.as_ref().and_then(|c| content_diff(&t.path, c)) else { return false };
         let t = self.file_tabs.remove(i);
-        let Some(k) = self.push_diff_as(file_name(&t.path), reading_subtitle(&t.path), diff, crate::app::OpenDiff::Normal) else { return false };
+        self.show_read_file(&t.path, diff, t.how).is_some()
+    }
+
+    /// A file read from the working folder, in a tab of the diff kind: a new one, or the
+    /// quick-view tab as `how` says. Text files open in the editor.
+    fn show_read_file(&mut self, path: &str, diff: crate::git::DiffText, how: OpenDiff) -> Option<usize> {
+        let k = self.push_diff_as(file_name(path), reading_subtitle(path), diff, how)?;
         let d = &mut self.diffs[k];
         d.reading = true;
         d.side_by_side = false;
         d.collapse = false;
-        d.preview = false;
         d.jump = None;
         d.worktree = None;
         d.from_commit = false;
+        d.edit = None;
+        d.read_only = None;
         // The file it is, for Show History, Annotate with Git Blame and Open in Default Application.
-        d.source = Some(crate::app::CompareSource::Worktree { path: t.path, old_path: None, tracked: true });
-        self.tab = Tab::Diff(k);
+        d.source = Some(crate::app::CompareSource::Worktree { path: path.to_string(), old_path: None, tracked: true });
+        if how != OpenDiff::Follow {
+            self.tab = Tab::Diff(k);
+        }
         if self.diffs[k].diff.images.is_none() {
             if let Err(why) = self.start_editing(k) {
                 self.diffs[k].read_only = Some(why);
             }
         }
-        true
+        Some(k)
     }
 
     /// The repository changed: the files open for reading are read again, and the ones whose
@@ -368,6 +409,10 @@ impl App {
 
     /// The tab of a file being edited: its toolbar, the questions, and the editor.
     pub fn edit_tab(&mut self, ui: &mut Ui, i: usize) {
+        // A file changed in the quick-view tab keeps its tab, like an editor would.
+        if self.diffs[i].preview && self.diffs[i].edit.as_ref().is_some_and(|e| e.e.modified()) {
+            self.diffs[i].preview = false;
+        }
         let ctx = ui.ctx().clone();
         let syntax_on = !self.settings.syntax_off;
         let mut act: Option<&str> = None;
@@ -623,7 +668,8 @@ impl App {
     }
 
     pub fn file_tab_title(&self, i: usize) -> String {
-        file_name(&self.file_tabs[i].path).to_string()
+        let t = &self.file_tabs[i];
+        if t.how == OpenDiff::DoubleClick { format!("<{}>", file_name(&t.path)) } else { file_name(&t.path).to_string() }
     }
 
     /// The Files panel: the header, the filter and the tree.
@@ -730,7 +776,12 @@ impl App {
                 }
                 self.files.rows = None;
             }
-            Some(Act::Select(path)) => self.files.selected = Some(path),
+            Some(Act::Select(path)) => self.open_file_as(&path, OpenDiff::Follow),
+            Some(Act::Quick(i)) => {
+                if let Some(path) = self.files.list.get(i).map(|e| e.path.clone()) {
+                    self.open_file_as(&path, OpenDiff::DoubleClick);
+                }
+            }
             Some(Act::Open(i)) => {
                 if let Some(path) = self.files.list.get(i).map(|e| e.path.clone()) {
                     self.files.selected = Some(path.clone());
@@ -977,7 +1028,18 @@ fn tree_row(ui: &mut Ui, depth: usize, open: Option<bool>, name: &str, note: &st
     resp
 }
 
-/// A file of the tree or of the found list: a click selects it, a double-click opens it.
+/// What a tab of the diff kind shows for a file read from the working folder: its text or its
+/// picture; nothing for the rest (binary, too big, a link), which keeps a tab of its own.
+fn content_diff(path: &str, content: &Content) -> Option<crate::git::DiffText> {
+    match content {
+        Content::Text(lines) => Some(reading_diff(lines)),
+        Content::Image(bytes) => Some(crate::git::DiffText { images: Some(crate::git::ImagePair { path: path.to_string(), before: None, after: Some(bytes.clone()) }), ..Default::default() }),
+        _ => None,
+    }
+}
+
+/// A file of the tree or of the found list: a click shows it in the quick-view tab, a
+/// double-click opens it there.
 fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selected: bool, act: &mut Option<Act>) {
     let note = match e.kind {
         Kind::Link => tr("link").to_string(),
@@ -986,7 +1048,7 @@ fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selec
     };
     let resp = tree_row(ui, depth, None, files::file_name(&e.path), &note, selected, Some(&e.path));
     if resp.double_clicked() {
-        *act = Some(Act::Open(index));
+        *act = Some(Act::Quick(index));
     } else if resp.clicked() {
         *act = Some(Act::Select(e.path.clone()));
     }
@@ -1099,6 +1161,62 @@ mod tests {
         assert!(!app.promote_file_tab(i));
         assert_eq!(app.file_tabs.len(), 1);
     }
+    #[test]
+    fn files_open_in_the_quick_view_tab_like_the_other_lists() {
+        let r = TestRepo::new("files-quick");
+        r.write("a.txt", "a\n");
+        r.write("b.txt", "b\n");
+        r.write("c.txt", "c\n");
+        r.commit("Add files");
+        let mut app = r.app();
+        app.show_files = true;
+        app.files_tick();
+        let read_all = |app: &mut App| {
+            while let Some(i) = app.file_tabs.iter().position(|t| t.content.is_none()) {
+                let t = &mut app.file_tabs[i];
+                t.content = Some(files::read(&r.dir, &Entry { path: t.path.clone(), kind: t.kind }));
+                assert!(app.promote_file_tab(i));
+            }
+        };
+        // A click with no quick-view tab open shows nothing.
+        app.open_file_as("a.txt", OpenDiff::Follow);
+        assert!(app.diffs.is_empty() && app.file_tabs.is_empty());
+        // A double-click opens the file in the quick-view tab, "<a.txt>", in the editor.
+        app.open_file_as("a.txt", OpenDiff::DoubleClick);
+        read_all(&mut app);
+        assert_eq!((app.diffs.len(), app.diffs[0].tab_title(), app.tab), (1, "<a.txt>".to_string(), Tab::Diff(0)));
+        assert!(app.diffs[0].edit.is_some());
+        // A click on another file shows it there, without leaving the current tab.
+        app.tab = Tab::Log;
+        app.open_file_as("b.txt", OpenDiff::Follow);
+        assert_eq!((app.diffs.len(), app.diffs[0].tab_title(), app.tab), (1, "<b.txt>".to_string(), Tab::Log));
+        assert_eq!(app.diffs[0].edit.as_ref().map(|e| e.e.text.as_str()), Some("b\n"));
+        // A double-click on the file the quick view shows keeps the tab (not the second click
+        // of the same gesture, which the click before it opened).
+        app.diffs[0].preview_followed = None;
+        app.open_file_as("b.txt", OpenDiff::DoubleClick);
+        assert_eq!((app.diffs[0].tab_title(), app.tab), ("b.txt".to_string(), Tab::Diff(0)));
+        // The next double-click opens a new quick-view tab; a change in it keeps that one too.
+        app.open_file_as("c.txt", OpenDiff::DoubleClick);
+        read_all(&mut app);
+        assert_eq!((app.diffs.len(), app.diffs[1].tab_title()), (2, "<c.txt>".to_string()));
+        app.diffs[1].edit.as_mut().unwrap().e.text.push_str("more\n");
+        assert!(app.diffs[1].edit.as_ref().unwrap().e.modified());
+        // A quick-view tab with changes is not taken for the next file.
+        app.open_file_as("a.txt", OpenDiff::DoubleClick);
+        read_all(&mut app);
+        assert_eq!(app.diffs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["b.txt", "c.txt", "a.txt"]);
+        // A diff shown in a quick-view tab that held a file has the diff's look again.
+        let k = app.diffs.iter().position(|d| d.title == "a.txt").unwrap();
+        assert!(app.diffs[k].preview && app.diffs[k].reading);
+        app.push_diff_as("x.txt".into(), "x.txt  ·  HEAD".into(), Default::default(), OpenDiff::DoubleClick);
+        assert!(!app.diffs[k].reading && app.diffs[k].edit.is_none() && app.diffs[k].side_by_side);
+        // Open from the menu: a tab of its own.
+        app.open_file_tab("a.txt");
+        read_all(&mut app);
+        assert_eq!(app.diffs.last().unwrap().tab_title(), "a.txt");
+    }
+
     #[test]
     fn a_file_open_for_reading_is_edited_and_saved() {
         let r = TestRepo::new("files-edit");
