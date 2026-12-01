@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: e8a16d7db77bb25ae96635a7d78ed26d728fa107 -->
+<!-- last-commit: 791d76c16d39e4d414b1b28e3760289a36afa1ed -->
+
+## 0.7.1 — 2026-12-01
+
+### New
+- The ⋮ → **View Mode** menu of the **Favorites**, **Files** and **Commit** panels has a new **Undock** mode: the panel opens over the log without moving it, and hides like an unpinned one when something outside it is clicked, a tab is opened from it or another panel is opened. Drag its right edge to change its width.
 
 ## 0.7.0 — 2026-12-01
 
