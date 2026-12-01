@@ -893,6 +893,12 @@ pub struct App {
     pub show_favorites: bool,
     /// The Files panel (the tree of the tracked files) at the left, and what it holds.
     pub show_files: bool,
+    /// Unpinned docks: where a press outside them began (they hide when it is let go), the
+    /// docks and the tab on screen the frame before (a dock opened or a tab brought to the
+    /// front takes the focus from them).
+    pub dock_press: Option<egui::Pos2>,
+    pub docks_before: Vec<(crate::chrome::Dock, egui::Rect)>,
+    pub tab_before: Option<Tab>,
     pub files: crate::files_view::FilesState,
     pub fav: crate::favorites_view::FavState,
     pub show_details: bool,
@@ -1057,6 +1063,9 @@ impl App {
             show_commit: false,
             show_favorites: false,
             show_files: false,
+            dock_press: None,
+            docks_before: vec![],
+            tab_before: None,
             files: Default::default(),
             fav: Default::default(),
             show_details: true,
@@ -3939,11 +3948,15 @@ impl App {
             .resizable(false)
             .frame(egui::Frame::new().fill(theme::BG_BAR()))
             .show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("stripe")
+        let stripe = egui::Panel::left("stripe")
             .exact_size(36.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme::BG_BAR()))
-            .show(ui, |ui| self.left_stripe(ui));
+            .show(ui, |ui| self.left_stripe(ui))
+            .response
+            .rect;
+        // The docks on screen this frame, for hiding the unpinned ones on a click elsewhere.
+        let mut docks: Vec<(crate::chrome::Dock, egui::Rect)> = vec![];
         // The repository tabs start after the stripe, which runs up to the title bar.
         if self.settings.shows_repo_tabs(self.tab_order.len()) {
             egui::Panel::top("repo_tabs")
@@ -3972,6 +3985,7 @@ impl App {
                 .resizable(true)
                 .frame(egui::Frame::new().fill(theme::BG()).stroke(Stroke::new(1.0, theme::BORDER())))
                 .show(ui, |ui| self.favorites_panel(ui));
+            docks.push((crate::chrome::Dock::Favorites, r.response.rect));
             let w = r.response.rect.width();
             self.remember_width(ui, w, |s| &mut s.favorites_width);
         }
@@ -3986,6 +4000,7 @@ impl App {
                 .resizable(true)
                 .frame(egui::Frame::new().fill(theme::BG()).stroke(Stroke::new(1.0, theme::BORDER())))
                 .show(ui, |ui| self.files_panel(ui));
+            docks.push((crate::chrome::Dock::Files, r.response.rect));
             let w = r.response.rect.width();
             self.remember_width(ui, w, |s| &mut s.files_width);
         }
@@ -4014,6 +4029,7 @@ impl App {
                             .outer_margin(egui::Margin { left: if self.show_favorites { -1 } else { 0 }, ..Default::default() }),
                     )
                     .show(ui, |ui| self.commit_panel(ui));
+                docks.push((crate::chrome::Dock::Commit, r.response.rect));
                 let w = r.response.rect.width();
                 self.remember_width(ui, w, |s| &mut s.commit_width);
             }
@@ -4025,6 +4041,7 @@ impl App {
             let top = r.response.rect;
             ui.painter().hline(top.x_range(), top.top() + 0.5, Stroke::new(1.0, theme::BORDER()));
         }
+        self.hide_unpinned_docks(&ctx, &docks, stripe);
 
         self.poll_ai();
         self.auto_message_tick();

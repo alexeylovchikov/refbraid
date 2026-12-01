@@ -386,6 +386,7 @@ impl App {
                         if theme::icon_button_sized(ui, Icon::Minus, tr("Hide"), 22.0, false, true).clicked() {
                             self.show_favorites = false;
                         }
+                        self.dock_options(ui, crate::chrome::Dock::Favorites);
                         let busy = !self.fav.loading.is_empty();
                         let any = !self.settings.fav_repos.is_empty();
                         if theme::icon_button_sized(ui, Icon::Fetch, tr("Fetch All: get the news of every repository from its server (repositories that ask for a password are skipped)"), 22.0, false, any && !busy).clicked() {

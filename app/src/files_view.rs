@@ -642,6 +642,7 @@ impl App {
                     if theme::icon_button_sized(ui, Icon::Minus, tr("Hide"), 22.0, false, true).clicked() {
                         self.show_files = false;
                     }
+                    self.dock_options(ui, crate::chrome::Dock::Files);
                     if theme::icon_button_sized(ui, Icon::Refresh, tr("Read the list of files again"), 22.0, false, self.files.wait.is_none()).clicked() {
                         self.files.stale = true;
                     }

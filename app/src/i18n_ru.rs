@@ -1202,4 +1202,9 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("the installation was cancelled", "установка отменена"),
     ("the system did not allow the installation", "система не разрешила установку"),
     ("The last commit: Amend Commit rewrites it, its files stay in it", "Последний коммит: Amend Commit перепишет его, его файлы останутся в нём"),
+    ("View Mode", "Режим отображения"),
+    ("Dock Pinned", "Закреплённая панель"),
+    ("Dock Unpinned", "Незакреплённая панель"),
+    ("Stay open until it is closed", "Остаётся открытой, пока её не закроют"),
+    ("Hide as soon as something outside the panel is clicked", "Скрывается, как только щёлкнули за пределами панели"),
 ];

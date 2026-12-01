@@ -1202,3 +1202,188 @@ mod tests {
         assert!(!is_root_branch("origin/bugfix/x", RefKind::Remote));
     }
 }
+
+/// A side panel the left stripe opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dock {
+    Favorites,
+    Files,
+    Commit,
+}
+
+impl Dock {
+    /// The name the settings keep it by.
+    pub fn key(self) -> &'static str {
+        match self {
+            Dock::Favorites => "favorites",
+            Dock::Files => "files",
+            Dock::Commit => "commit",
+        }
+    }
+}
+
+/// Whether a press at `at` takes the focus away from an unpinned dock shown in `dock`: it is on
+/// the main surface (not in a menu, popup or window), outside the dock and its splitter, and
+/// not on the stripe (whose buttons open and close the docks themselves).
+pub fn press_leaves_dock(at: egui::Pos2, on_surface: bool, dock: egui::Rect, stripe: egui::Rect) -> bool {
+    on_surface && !dock.expand(6.0).contains(at) && !stripe.contains(at)
+}
+
+impl App {
+    pub fn dock_shown(&self, d: Dock) -> bool {
+        match d {
+            Dock::Favorites => self.show_favorites,
+            Dock::Files => self.show_files,
+            Dock::Commit => self.show_commit,
+        }
+    }
+
+    fn hide_dock(&mut self, d: Dock) {
+        match d {
+            Dock::Favorites => self.show_favorites = false,
+            Dock::Files => self.show_files = false,
+            Dock::Commit => self.show_commit = false,
+        }
+    }
+
+    pub fn dock_unpinned(&self, d: Dock) -> bool {
+        self.settings.dock_unpinned.contains(d.key())
+    }
+
+    /// The ⋮ button of a dock's header: View Mode → Dock Pinned / Dock Unpinned.
+    pub fn dock_options(&mut self, ui: &mut Ui, d: Dock) {
+        let b = theme::icon_button_sized(ui, Icon::Dots, tr("Options"), 22.0, false, true);
+        egui::Popup::menu(&b).show(|ui| {
+            ui.set_min_width(180.0);
+            ui.menu_button(tr("View Mode"), |ui| {
+                ui.set_min_width(170.0);
+                let unpinned = self.dock_unpinned(d);
+                for (label, tip, want) in [
+                    ("Dock Pinned", "Stay open until it is closed", false),
+                    ("Dock Unpinned", "Hide as soon as something outside the panel is clicked", true),
+                ] {
+                    let mark = if unpinned == want { "✓  " } else { "     " };
+                    if ui.add(egui::Button::new(format!("{mark}{}", tr(label))).frame_when_inactive(false)).on_hover_text(tr(tip)).clicked() {
+                        if want {
+                            self.settings.dock_unpinned.insert(d.key().to_string());
+                        } else {
+                            self.settings.dock_unpinned.remove(d.key());
+                        }
+                        if self.screenshot.is_none() {
+                            self.settings.save();
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
+    /// After the panels are laid out, the unpinned docks lose the focus and hide when another
+    /// dock is opened, a tab comes to the front (a diff or a file opened from the dock, the
+    /// console), or the window is clicked outside them. The click hides them when the button
+    /// is let go, so the layout does not move under the press.
+    pub fn hide_unpinned_docks(&mut self, ctx: &egui::Context, shown: &[(Dock, egui::Rect)], stripe: egui::Rect) {
+        let now: Vec<Dock> = shown.iter().map(|x| x.0).collect();
+        let opened: Vec<Dock> = now.iter().copied().filter(|d| !self.docks_before.iter().any(|b| b.0 == *d)).collect();
+        let hide: Vec<Dock> = if !opened.is_empty() {
+            now.iter().copied().filter(|d| !opened.contains(d)).collect()
+        } else if self.tab_before.is_some_and(|t| t != self.tab) {
+            now.clone()
+        } else {
+            let (pressed, released, origin) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.press_origin()));
+            if pressed {
+                // On the main surface only: not in a menu, a popup or a window.
+                self.dock_press = origin.filter(|&at| ctx.layer_id_at(at).is_none_or(|l| l.order == egui::Order::Background));
+            }
+            match self.dock_press.filter(|_| released) {
+                Some(at) => {
+                    self.dock_press = None;
+                    shown.iter().filter(|(_, r)| press_leaves_dock(at, true, *r, stripe)).map(|x| x.0).collect()
+                }
+                None => vec![],
+            }
+        };
+        for d in hide {
+            if self.dock_unpinned(d) {
+                self.hide_dock(d);
+            }
+        }
+        self.docks_before = shown.iter().copied().filter(|&(d, _)| self.dock_shown(d)).collect();
+        self.tab_before = Some(self.tab);
+    }
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    #[test]
+    fn an_unpinned_dock_hides_on_a_click_outside_it() {
+        let stripe = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(36.0, 800.0));
+        let dock = egui::Rect::from_min_max(egui::pos2(36.0, 40.0), egui::pos2(400.0, 800.0));
+        let at = |x, y| egui::pos2(x, y);
+        // In the log, the title bar: it goes.
+        assert!(press_leaves_dock(at(700.0, 300.0), true, dock, stripe));
+        assert!(press_leaves_dock(at(200.0, 10.0), true, dock, stripe));
+        // Inside, on its splitter, on the stripe, or in a menu or window over the log: it stays.
+        assert!(!press_leaves_dock(at(200.0, 300.0), true, dock, stripe));
+        assert!(!press_leaves_dock(at(403.0, 300.0), true, dock, stripe));
+        assert!(!press_leaves_dock(at(18.0, 100.0), true, dock, stripe));
+        assert!(!press_leaves_dock(at(700.0, 300.0), false, dock, stripe));
+        // Pinned is the default; the setting names the unpinned ones.
+        let mut s = crate::settings::Settings::default();
+        assert!(s.dock_unpinned.is_empty());
+        s.dock_unpinned.insert(Dock::Commit.key().into());
+        assert!(s.dock_unpinned.contains("commit") && !s.dock_unpinned.contains(Dock::Files.key()));
+    }
+
+    /// Frames of the real window with a press and a release at a point.
+    fn click(ctx: &egui::Context, app: &mut App, at: egui::Pos2) -> (bool, bool) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 820.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.draw(ui)).textures_delta.clear();
+        };
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(app, vec![egui::Event::PointerMoved(at), button(true)]);
+        let after_press = app.show_commit;
+        frame(app, vec![button(false)]);
+        frame(app, vec![]);
+        (after_press, app.show_commit)
+    }
+
+    #[test]
+    fn the_window_hides_an_unpinned_dock() {
+        let t = crate::testrepo::TestRepo::new("docks");
+        t.commit_file("a.txt", "a\n", "First");
+        let ctx = egui::Context::default();
+        crate::theme::setup(&ctx);
+        let mut app = App::new(&ctx, Some(t.dir.clone()), Some(t.dir.join("no-screenshot.png")));
+        app.show_commit = true;
+        let (inside, stripe, log) = (egui::pos2(200.0, 400.0), egui::pos2(18.0, 500.0), egui::pos2(1000.0, 400.0));
+        // Pinned (the default): a click in the log leaves it open.
+        click(&ctx, &mut app, egui::pos2(800.0, 800.0));
+        let edge = app.docks_before.iter().find(|d| d.0 == Dock::Commit).expect("the Commit panel").1.right();
+        let splitter = egui::pos2(edge + 2.0, 400.0);
+        assert_eq!(click(&ctx, &mut app, log), (true, true));
+        // Unpinned: clicks in it, on its splitter or on the stripe keep it; one in the log
+        // hides it when the button is let go, not before.
+        app.settings.dock_unpinned.insert("commit".into());
+        for at in [inside, splitter, stripe] {
+            assert_eq!(click(&ctx, &mut app, at), (true, true), "{at:?}");
+        }
+        assert_eq!(click(&ctx, &mut app, log), (true, false));
+        // A tab brought to the front takes the focus from it too, and so does another dock.
+        app.show_commit = true;
+        click(&ctx, &mut app, inside);
+        app.tab = crate::app::Tab::Console;
+        click(&ctx, &mut app, inside);
+        assert!(!app.show_commit);
+        app.show_commit = true;
+        click(&ctx, &mut app, inside);
+        app.show_favorites = true;
+        click(&ctx, &mut app, egui::pos2(100.0, 400.0));
+        assert!(app.show_favorites && !app.show_commit);
+    }
+}
