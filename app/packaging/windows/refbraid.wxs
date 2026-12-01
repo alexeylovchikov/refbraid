@@ -15,6 +15,12 @@
     <Icon Id="AppIcon" SourceFile="refbraid.ico"/>
     <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
+    <!-- An update removes the old version before it installs the new one (wixl puts
+         RemoveExistingProducts right after InstallValidate). Which files to copy is decided
+         before that removal, while the old refbraid.exe is still there; without this the
+         installer could keep "the file that is already there" and then the removal deleted it,
+         leaving shortcuts to a missing program. "a": always copy the files of this package. -->
+    <Property Id="REINSTALLMODE" Value="amus"/>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">

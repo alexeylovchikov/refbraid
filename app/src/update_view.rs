@@ -24,6 +24,8 @@ pub struct State {
     pub open: bool,
     /// The program looked by itself since it was started.
     looked: bool,
+    /// The outcome of an update installed on Windows after the program closed was looked at.
+    msi_told: bool,
     /// Installing the update: the steps from the thread, and the last one.
     install: Option<(Receiver<Step>, Step)>,
     /// How the program was installed, when a screenshot shows another way than the real one.
@@ -76,6 +78,14 @@ impl App {
     pub fn update_tick(&mut self, ctx: &egui::Context) {
         // Never from a screenshot run or a test: nothing is asked and nothing is written.
         let quiet = self.screenshot.is_some() || cfg!(test);
+        // Windows: the update the script installed after the program closed did not go in.
+        if !quiet && !self.update.msi_told {
+            self.update.msi_told = true;
+            if let Some((code, log)) = update::take_failed_msi() {
+                let text = trf("Windows Installer ended with code {}. Its log: {}", &[&code.to_string(), &log.display().to_string()]);
+                self.notify(Toast { title: tr("The update was not installed").into(), text, ok: false, at: Instant::now() });
+            }
+        }
         if !quiet && !self.update.looked && !self.settings.no_update_check && now() - self.settings.update_checked >= update::EVERY_SECS {
             self.update.looked = true;
             self.start_update_check(ctx, false);
@@ -142,7 +152,11 @@ impl App {
             }
         }
         let step = self.update.install.as_ref().map(|(_, s)| s.clone());
-        let busy = matches!(step, Some(Step::Downloading | Step::Checking | Step::Installing));
+        let busy = matches!(step, Some(Step::Downloading | Step::Checking | Step::Installing | Step::HandedOver));
+        // Windows: the installer goes on as administrator once the program has closed.
+        if step == Some(Step::HandedOver) && self.update.pack.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let pack = self.update.pack.unwrap_or_else(update::pack);
         let can_install = update::can_install(pack) || self.update.pack.is_some();
         let mut install = false;
@@ -226,6 +240,7 @@ impl App {
             ui.label(RichText::new(trf("You have {}.", &[&VERSION])).color(theme::TEXT_MID()));
             ui.add_space(4.0);
             let how = match (&asset, pack) {
+                (Some(_), Pack::Msi) if installable => tr("Install downloads the installer and checks it against the release's checksums. Windows asks to allow it; then RefBraid closes, the update is installed without questions and RefBraid starts again."),
                 (Some(_), _) if installable => tr("Install downloads the package, checks it against the release's checksums and installs it with dnf. The system asks for your password."),
                 (Some(_), Pack::AppImage) => tr("The file is downloaded by your browser. Put it in place of the old one and make it executable."),
                 (Some(_), _) => tr("The file is downloaded by your browser. Close RefBraid, then install it the way you installed this version."),
@@ -238,7 +253,9 @@ impl App {
                 let (text, color) = match s {
                     Step::Downloading => (tr("Downloading the package…").to_string(), theme::TEXT_MID()),
                     Step::Checking => (tr("Checking the package…").to_string(), theme::TEXT_MID()),
+                    Step::Installing if pack == Pack::Msi => (tr("Installing — allow it in the window of Windows…").to_string(), theme::TEXT_MID()),
                     Step::Installing => (tr("Installing — enter your password in the window of the system…").to_string(), theme::TEXT_MID()),
+                    Step::HandedOver => (tr("RefBraid closes now; the update is installed and RefBraid starts again.").to_string(), theme::TEXT_MID()),
                     Step::Done => (trf("RefBraid {} is installed. Restart the program to use it.", &[&r.version]), theme::GREEN()),
                     Step::Failed(e) => (format!("{}: {}", tr("Could not install"), tr(e)), theme::RED()),
                 };
@@ -262,6 +279,9 @@ impl App {
                 if self.update.pack.is_some() {
                     // A screenshot: nothing is downloaded, the step is only shown.
                     self.update.show_step(Step::Installing);
+                } else if pack == Pack::Msi && self.unsaved_anywhere() {
+                    // The program closes for the installer: nothing may be lost.
+                    self.notify(Toast { title: tr("Save the edited files first").into(), text: tr("A file edited in a tab has changes that are not saved.").into(), ok: false, at: Instant::now() });
                 } else {
                     self.start_install(ctx, r, pack);
                 }

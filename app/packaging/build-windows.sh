@@ -23,6 +23,10 @@ build() {
   cp -f "$lic/LICENSE" packaging/windows/LICENSE.txt
   cp -f "$lic/THIRD-PARTY-NOTICES.md" packaging/windows/THIRD-PARTY-NOTICES.md
   ( cd packaging/windows && wixl --arch x64 -D VERSION="$version" -D EXE=refbraid.exe -o "$OLDPWD/dist/refbraid-$version-windows-x64.msi" refbraid.wxs )
+  # wixl leaves the Version of refbraid.exe empty, so Windows took it for a file without a
+  # version when updating; give it the one build.rs puts into the program (x.y.z.0), so a
+  # newer program replaces the older one by the usual rules.
+  msibuild "dist/refbraid-$version-windows-x64.msi" -q "UPDATE \`File\` SET \`Version\` = '$version.0' WHERE \`File\` = 'RefBraidExe'"
   mkdir -p target
   mkdir -p target/windows-zip
   mv -f packaging/windows/refbraid.exe packaging/windows/LICENSE.txt packaging/windows/THIRD-PARTY-NOTICES.md target/windows-zip/

@@ -1209,4 +1209,9 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("Hide as soon as something outside the panel is clicked", "Скрывается, как только щёлкнули за пределами панели"),
     ("Undock", "Открепить"),
     ("Open over the log without moving it, and hide as soon as something outside the panel is clicked", "Открывается поверх журнала, не сдвигая его, и скрывается, как только щёлкнули за пределами панели"),
+    ("Installing — allow it in the window of Windows…", "Установка — разрешите её в окне Windows…"),
+    ("RefBraid closes now; the update is installed and RefBraid starts again.", "RefBraid сейчас закроется; обновление установится, и RefBraid запустится снова."),
+    ("The update was not installed", "Обновление не установлено"),
+    ("Windows Installer ended with code {}. Its log: {}", "Установщик Windows завершился с кодом {}. Его журнал: {}"),
+    ("Install downloads the installer and checks it against the release's checksums. Windows asks to allow it; then RefBraid closes, the update is installed without questions and RefBraid starts again.", "Install скачивает установщик и сверяет его с контрольными суммами релиза. Windows попросит разрешения; затем RefBraid закроется, обновление установится без вопросов, и RefBraid запустится снова."),
 ];
