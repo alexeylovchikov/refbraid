@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- last-commit: 03ca94d88a873f7d7a5e2f55015c3517c3a5ce41 -->
+<!-- last-commit: e8a16d7db77bb25ae96635a7d78ed26d728fa107 -->
+
+## 0.7.0 — 2026-12-01
+
+### New
+- With **Amend** checked, the Commit panel shows the last commit and its files under the changes: they stay in the amended commit. A double-click opens a file's diff, and the menu has **Show Diff**, **Show History** and **Copy Path**. Unchecking **Amend** clears the last commit's message if it was left as it was.
+- The **Favorites**, **Files** and **Commit** panels have a ⋮ button in their header with **View Mode**: **Dock Pinned** (as before) or **Dock Unpinned**. An unpinned panel hides when something outside it is clicked, a tab is opened from it or another panel is opened.
 
 ## 0.6.2 — 2026-11-26
 
