@@ -901,6 +901,8 @@ pub struct App {
     pub dock_press: Option<egui::Pos2>,
     pub docks_before: Vec<(crate::chrome::Dock, egui::Rect)>,
     pub tab_before: Option<Tab>,
+    /// The tab last scrolled into sight in the tool window's tab bar.
+    pub tab_revealed: Option<Tab>,
     pub files: crate::files_view::FilesState,
     pub fav: crate::favorites_view::FavState,
     pub show_details: bool,
@@ -1068,6 +1070,7 @@ impl App {
             dock_press: None,
             docks_before: vec![],
             tab_before: None,
+            tab_revealed: None,
             files: Default::default(),
             fav: Default::default(),
             show_details: true,
@@ -1235,6 +1238,12 @@ impl App {
                 }
                 if view.contains("commit") || view.contains("stash") {
                     app.show_commit = true;
+                }
+                // More tabs than the tab bar holds: + and the list of tabs stay at the right.
+                if view.contains("tabflood") {
+                    for _ in 0..24 {
+                        app.new_log_tab();
+                    }
                 }
                 // The Commit panel in the Undock mode, over the log.
                 if view.contains("floatdock") {

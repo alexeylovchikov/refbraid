@@ -62,118 +62,142 @@ impl App {
             ui.add_space(12.0);
             ui.label(egui::RichText::new(tr("Git")).strong().color(theme::TEXT()));
             ui.add_space(10.0);
-            let mut close = None;
-            let mut close_log = None;
-            for i in 0..self.log_tabs.len() {
-                let title = self.log_tab_title(i);
-                let (c, x) = tab_button(ui, &title, self.tab == Tab::Log && self.active_log == i, i > 0);
-                if c {
-                    self.switch_log(i);
-                }
-                if x {
-                    close_log = Some(i);
-                }
-            }
-            if let Some(i) = close_log {
-                self.close_log_tab(i);
-            }
-            if tab_button(ui, "Console", self.tab == Tab::Console, false).0 {
-                self.tab = Tab::Console;
-            }
-            for i in 0..self.diffs.len() {
-                let t = self.diffs[i].tab_title();
-                let (c, x) = tab_button(ui, &t, self.tab == Tab::Diff(i), true);
-                if c {
-                    self.tab = Tab::Diff(i);
-                }
-                if x {
-                    close = Some(i);
-                }
-            }
-            if let Some(i) = close {
-                self.close_diff(i);
-            }
-            let mut close = None;
-            for i in 0..self.blames.len() {
-                let t = self.blame_tab_title(i);
-                let (c, x) = tab_button(ui, &t, self.tab == Tab::Blame(i), true);
-                if c {
-                    self.tab = Tab::Blame(i);
-                }
-                if x {
-                    close = Some(i);
-                }
-            }
-            if let Some(i) = close {
-                self.close_blame(i);
-            }
-            let mut close = None;
-            for i in 0..self.file_tabs.len() {
-                let t = self.file_tab_title(i);
-                let (c, x) = tab_button(ui, &t, self.tab == Tab::File(i), true);
-                if c {
-                    self.tab = Tab::File(i);
-                }
-                if x {
-                    close = Some(i);
-                }
-            }
-            if let Some(i) = close {
-                self.close_file_tab(i);
-            }
-            if self.reflog.is_some() {
-                let (c, x) = tab_button(ui, tr("Reflog"), self.tab == Tab::Reflog, true);
-                if c {
-                    self.tab = Tab::Reflog;
-                }
-                if x {
-                    self.close_reflog();
-                }
-            }
+            // New tab and the list of tabs follow the tabs; when the tabs don't fit, they take
+            // the room left before those two buttons and scroll sideways (the wheel).
+            let buttons = 2.0 * 22.0 + 2.0 * ui.spacing().item_spacing.x + 10.0;
+            // The plain wheel scrolls the tabs too, not only Shift+wheel.
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal()
+                .id_salt("tw_tabs")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .max_width((ui.available_width() - buttons).max(60.0))
+                .auto_shrink([true, true])
+                .show(ui, |ui| ui.horizontal_centered(|ui| self.header_tabs(ui)));
             if theme::icon_button_sized(ui, Icon::Plus, tr("New Log tab"), 22.0, false, true).clicked() {
                 self.new_log_tab();
             }
             let resp = theme::icon_button_sized(ui, Icon::ChevronDown, tr("Tabs"), 22.0, false, true);
-            egui::Popup::menu(&resp).show(|ui| {
-                for i in 0..self.log_tabs.len() {
-                    if ui.button(self.log_tab_title(i)).clicked() {
-                        self.switch_log(i);
+            self.tabs_menu(&resp);
+        });
+    }
+
+    /// The tabs of the tool window: the Log tabs, Console, diffs, Annotate, files, Reflog.
+    fn header_tabs(&mut self, ui: &mut Ui) {
+        // The tab that has just come to the front is scrolled into sight.
+        let reveal = self.tab_revealed != Some(self.tab);
+        self.tab_revealed = Some(self.tab);
+        let tab_button = |ui: &mut Ui, text: &str, selected: bool, closable: bool| tab_button(ui, text, selected, closable, selected && reveal);
+        let mut close = None;
+        let mut close_log = None;
+        for i in 0..self.log_tabs.len() {
+            let title = self.log_tab_title(i);
+            let (c, x) = tab_button(ui, &title, self.tab == Tab::Log && self.active_log == i, i > 0);
+            if c {
+                self.switch_log(i);
+            }
+            if x {
+                close_log = Some(i);
+            }
+        }
+        if let Some(i) = close_log {
+            self.close_log_tab(i);
+        }
+        if tab_button(ui, "Console", self.tab == Tab::Console, false).0 {
+            self.tab = Tab::Console;
+        }
+        for i in 0..self.diffs.len() {
+            let t = self.diffs[i].tab_title();
+            let (c, x) = tab_button(ui, &t, self.tab == Tab::Diff(i), true);
+            if c {
+                self.tab = Tab::Diff(i);
+            }
+            if x {
+                close = Some(i);
+            }
+        }
+        if let Some(i) = close {
+            self.close_diff(i);
+        }
+        let mut close = None;
+        for i in 0..self.blames.len() {
+            let t = self.blame_tab_title(i);
+            let (c, x) = tab_button(ui, &t, self.tab == Tab::Blame(i), true);
+            if c {
+                self.tab = Tab::Blame(i);
+            }
+            if x {
+                close = Some(i);
+            }
+        }
+        if let Some(i) = close {
+            self.close_blame(i);
+        }
+        let mut close = None;
+        for i in 0..self.file_tabs.len() {
+            let t = self.file_tab_title(i);
+            let (c, x) = tab_button(ui, &t, self.tab == Tab::File(i), true);
+            if c {
+                self.tab = Tab::File(i);
+            }
+            if x {
+                close = Some(i);
+            }
+        }
+        if let Some(i) = close {
+            self.close_file_tab(i);
+        }
+        if self.reflog.is_some() {
+            let (c, x) = tab_button(ui, tr("Reflog"), self.tab == Tab::Reflog, true);
+            if c {
+                self.tab = Tab::Reflog;
+            }
+            if x {
+                self.close_reflog();
+            }
+        }
+    }
+
+    /// The ▾ menu of the tool window: every tab, and Close All Diffs.
+    fn tabs_menu(&mut self, resp: &egui::Response) {
+        egui::Popup::menu(&resp).show(|ui| {
+            for i in 0..self.log_tabs.len() {
+                if ui.button(self.log_tab_title(i)).clicked() {
+                    self.switch_log(i);
+                }
+            }
+            if ui.button(tr("Console")).clicked() {
+                self.tab = Tab::Console;
+            }
+            for i in 0..self.diffs.len() {
+                if ui.button(self.diffs[i].tab_title()).clicked() {
+                    self.tab = Tab::Diff(i);
+                }
+            }
+            for i in 0..self.blames.len() {
+                if ui.button(self.blame_tab_title(i)).clicked() {
+                    self.tab = Tab::Blame(i);
+                }
+            }
+            for i in 0..self.file_tabs.len() {
+                if ui.button(self.file_tab_title(i)).clicked() {
+                    self.tab = Tab::File(i);
+                }
+            }
+            if self.reflog.is_some() && ui.button(tr("Reflog")).clicked() {
+                self.tab = Tab::Reflog;
+            }
+            if !self.diffs.is_empty() {
+                ui.separator();
+                if ui.button(tr("Close All Diffs")).clicked() {
+                    // Files edited and not saved stay, and the first one asks.
+                    self.diffs.retain(|d| d.edit.as_ref().is_some_and(|e| e.e.modified()));
+                    self.tab = Tab::Log;
+                    if let Some(e) = self.diffs.first_mut().and_then(|d| d.edit.as_mut()) {
+                        e.ask = Some(crate::files_view::Ask::Close);
+                        self.tab = Tab::Diff(0);
                     }
                 }
-                if ui.button(tr("Console")).clicked() {
-                    self.tab = Tab::Console;
-                }
-                for i in 0..self.diffs.len() {
-                    if ui.button(self.diffs[i].tab_title()).clicked() {
-                        self.tab = Tab::Diff(i);
-                    }
-                }
-                for i in 0..self.blames.len() {
-                    if ui.button(self.blame_tab_title(i)).clicked() {
-                        self.tab = Tab::Blame(i);
-                    }
-                }
-                for i in 0..self.file_tabs.len() {
-                    if ui.button(self.file_tab_title(i)).clicked() {
-                        self.tab = Tab::File(i);
-                    }
-                }
-                if self.reflog.is_some() && ui.button(tr("Reflog")).clicked() {
-                    self.tab = Tab::Reflog;
-                }
-                if !self.diffs.is_empty() {
-                    ui.separator();
-                    if ui.button(tr("Close All Diffs")).clicked() {
-                        // Files edited and not saved stay, and the first one asks.
-                        self.diffs.retain(|d| d.edit.as_ref().is_some_and(|e| e.e.modified()));
-                        self.tab = Tab::Log;
-                        if let Some(e) = self.diffs.first_mut().and_then(|d| d.edit.as_mut()) {
-                            e.ask = Some(crate::files_view::Ask::Close);
-                            self.tab = Tab::Diff(0);
-                        }
-                    }
-                }
-            });
+            }
         });
     }
 
@@ -962,12 +986,15 @@ impl App {
 }
 
 /// A tab in the tool window header. Returns (clicked, close clicked).
-fn tab_button(ui: &mut Ui, text: &str, selected: bool, closable: bool) -> (bool, bool) {
+fn tab_button(ui: &mut Ui, text: &str, selected: bool, closable: bool, reveal: bool) -> (bool, bool) {
     let text = tr(text);
     let font = FontId::proportional(13.0);
     let tw = theme::text_width(ui, text, &font);
     let w = tw + 20.0 + if closable { 18.0 } else { 0.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    if reveal {
+        resp.scroll_to_me(None);
+    }
     let p = ui.painter();
     if selected {
         p.rect_filled(r, 5.0, theme::TAB_SEL());
