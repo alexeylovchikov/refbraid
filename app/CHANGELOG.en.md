@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- last-commit: a50d31455a11e82cdebe89af4fa3300391b3b247 -->
+<!-- last-commit: f9c6e706f070ac819d37d0826c5bb7754b9c9e0a -->
+
+## 0.8.1 — 2026-12-02
+
+### New
+- **Subgroups in Favorites**: a group's menu has **New Subgroup…** and **Move to Group** (into another group or to **Top Level**). Subgroups come first in their group, indented, and a group's count includes the repositories of its subgroups. A repository's **Move to Group** menu shows groups by their path, e.g. `Work / Services`. Deleting a group moves its repositories and subgroups one level up.
+- The current branch comes first in the **Local** group of the branch tree, above the favourites and the folders. A branch from a folder is shown there by its full name.
 
 ## 0.8.0 — 2026-12-01
 
