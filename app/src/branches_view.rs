@@ -110,14 +110,23 @@ impl App {
         if search.is_empty() {
             rows.push(TreeRow::Head);
         }
+        // The current branch comes first in Local, by its full name, out of its folder.
         let mut local = Node::default();
+        let mut head = None;
         for b in repo.state.branches.iter().filter(|b| b.kind == RefKind::Local && matches(&b.name) && shown(b)) {
-            local.insert(&b.name, b.clone());
+            if repo.state.head_branch.as_deref() == Some(b.name.as_str()) {
+                head = Some(b.clone());
+            } else {
+                local.insert(&b.name, b.clone());
+            }
         }
-        if search.is_empty() || local.count() > 0 {
+        if search.is_empty() || local.count() > 0 || head.is_some() {
             let o = is_open("L");
             rows.push(TreeRow::Group { key: "L".into(), label: "Local".into(), depth: 0, open: o, folder: false });
             if o {
+                if let Some(b) = head {
+                    rows.push(TreeRow::Ref { label: b.name.clone(), branch: b, depth: 1 });
+                }
                 emit(self, &local, "L", 1, &mut rows, &is_open);
             }
         }
@@ -887,5 +896,21 @@ mod tests {
         assert_eq!(args, ["worktree", "remove", "--force", "/w/app-fix"]);
         assert!(text.contains('3'));
         assert_eq!(remove_worktree_plan("/w/x", None, 0, true).1, ["worktree", "remove", "--force", "--force", "/w/x"]);
+    }
+
+    #[test]
+    fn the_current_branch_comes_first_in_local() {
+        let r = crate::testrepo::TestRepo::new("headfirst");
+        r.commit_file("a.txt", "a", "first");
+        r.git(&["branch", "alpha"]);
+        r.git(&["checkout", "-q", "-b", "fix/zeta"]);
+        let mut app = r.app();
+        app.settings.favorites.clear();
+        let refs = |app: &App| -> Vec<String> {
+            app.tree_rows().iter().filter_map(|row| match row { TreeRow::Ref { label, branch, .. } if branch.kind == RefKind::Local => Some(label.clone()), _ => None }).collect()
+        };
+        // Out of its closed folder, by its full name, above the others.
+        assert_eq!(refs(&app)[0], "fix/zeta");
+        assert!(!refs(&app)[1..].contains(&"zeta".to_string()));
     }
 }
