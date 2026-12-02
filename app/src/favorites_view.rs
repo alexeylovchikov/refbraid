@@ -143,27 +143,111 @@ fn fetch_quietly(dir: &Path) -> Option<String> {
     }
 }
 
-/// Rows of the panel: groups first (each followed by its repositories unless folded), then
-/// the repositories without a group. Repositories name groups by name; an unknown group
-/// counts as none.
+/// Rows of the panel: groups first (each followed by its subgroups, then its repositories,
+/// unless folded), then the repositories without a group. Repositories and subgroups name
+/// their group by name; an unknown group counts as none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
-    Group(usize),
-    /// Index into `fav_repos`, and whether it sits inside a group.
-    Repo(usize, bool),
+    /// Index into `fav_groups`, and how deep it sits (0: at the top).
+    Group(usize, usize),
+    /// Index into `fav_repos`, and how deep it sits (0: in no group).
+    Repo(usize, usize),
+}
+
+/// Whether a group sits at the top: no parent, or one that is not there.
+fn top_level(groups: &[FavGroup], g: &FavGroup) -> bool {
+    g.parent.is_empty() || g.parent == g.name || !groups.iter().any(|x| x.name == g.parent)
 }
 
 pub fn rows(repos: &[FavRepo], groups: &[FavGroup]) -> Vec<Row> {
+    fn emit(gi: usize, depth: usize, repos: &[FavRepo], groups: &[FavGroup], seen: &mut HashSet<usize>, out: &mut Vec<Row>) {
+        if !seen.insert(gi) {
+            return;
+        }
+        let g = &groups[gi];
+        out.push(Row::Group(gi, depth));
+        if g.collapsed {
+            // What is inside is still taken, so it does not come up again at the top.
+            let mut inner = vec![];
+            for (ci, c) in groups.iter().enumerate() {
+                if c.parent == g.name && ci != gi {
+                    emit(ci, depth + 1, repos, groups, seen, &mut inner);
+                }
+            }
+            return;
+        }
+        for (ci, c) in groups.iter().enumerate() {
+            if c.parent == g.name && ci != gi {
+                emit(ci, depth + 1, repos, groups, seen, out);
+            }
+        }
+        out.extend(repos.iter().enumerate().filter(|(_, r)| r.group == g.name).map(|(i, _)| Row::Repo(i, depth + 1)));
+    }
     let mut out = vec![];
+    let mut seen = HashSet::new();
     for (gi, g) in groups.iter().enumerate() {
-        out.push(Row::Group(gi));
-        if !g.collapsed {
-            out.extend(repos.iter().enumerate().filter(|(_, r)| r.group == g.name).map(|(i, _)| Row::Repo(i, true)));
+        if top_level(groups, g) {
+            emit(gi, 0, repos, groups, &mut seen, &mut out);
         }
     }
+    // Groups that only point at each other in a circle: shown at the top.
+    for gi in 0..groups.len() {
+        emit(gi, 0, repos, groups, &mut seen, &mut out);
+    }
     let known: HashSet<&str> = groups.iter().map(|g| g.name.as_str()).collect();
-    out.extend(repos.iter().enumerate().filter(|(_, r)| !known.contains(r.group.as_str())).map(|(i, _)| Row::Repo(i, false)));
+    out.extend(repos.iter().enumerate().filter(|(_, r)| !known.contains(r.group.as_str())).map(|(i, _)| Row::Repo(i, 0)));
     out
+}
+
+/// `name` and the groups inside it, at any depth.
+fn subtree(groups: &[FavGroup], name: &str) -> HashSet<String> {
+    let mut out = HashSet::from([name.to_string()]);
+    loop {
+        let more: Vec<String> = groups.iter().filter(|g| out.contains(&g.parent) && !out.contains(&g.name)).map(|g| g.name.clone()).collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// The groups from the top down to `name`, for menus: "Work / Backend".
+fn group_path(groups: &[FavGroup], name: &str) -> String {
+    let mut parts = vec![name.to_string()];
+    let mut at = name.to_string();
+    while let Some(g) = groups.iter().find(|g| g.name == at).filter(|g| !top_level(groups, g)) {
+        if parts.contains(&g.parent) {
+            break;
+        }
+        parts.push(g.parent.clone());
+        at = g.parent.clone();
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+/// Put group `name` into `parent` ("" = at the top); not into itself or a group inside it.
+pub fn move_group(groups: &mut [FavGroup], name: &str, parent: &str) -> bool {
+    if !parent.is_empty() && subtree(groups, name).contains(parent) {
+        return false;
+    }
+    for g in groups.iter_mut().filter(|g| g.name == name) {
+        g.parent = parent.to_string();
+    }
+    true
+}
+
+/// Delete group `name`: what was in it, repositories and subgroups, goes to its parent.
+pub fn delete_group(groups: &mut Vec<FavGroup>, repos: &mut [FavRepo], name: &str) {
+    let Some(g) = groups.iter().find(|g| g.name == name).cloned() else { return };
+    let up = if top_level(groups, &g) { String::new() } else { g.parent.clone() };
+    groups.retain(|x| x.name != name);
+    for x in groups.iter_mut().filter(|x| x.parent == name) {
+        x.parent = up.clone();
+    }
+    for r in repos.iter_mut().filter(|r| r.group == name) {
+        r.group = up.clone();
+    }
 }
 
 /// Put repository `from` into `group` ("" = none), just before `before` or at the end.
@@ -194,6 +278,8 @@ fn paint_avatar(p: &egui::Painter, rect: Rect, name: &str) {
 
 const ROW_H: f32 = 44.0;
 const GROUP_H: f32 = 26.0;
+/// How far a subgroup and what is in it move right, per level.
+const INDENT: f32 = 18.0;
 
 enum Action {
     Open(PathBuf),
@@ -205,7 +291,9 @@ enum Action {
     Fold(usize),
     RenameGroup(String),
     DeleteGroup(String),
-    NewGroup,
+    /// A new group inside this one ("": at the top).
+    NewGroup(String),
+    MoveGroup { name: String, parent: String },
     AddCurrent,
     RemoveCurrent,
     Reveal(PathBuf),
@@ -344,8 +432,9 @@ impl App {
         }
     }
 
-    /// Create a group, or rename `old` (the repositories in it follow).
-    pub fn save_fav_group(&mut self, old: Option<&str>, name: &str) {
+    /// Create a group in `parent` ("" = at the top), or rename `old` (the repositories and
+    /// subgroups in it follow).
+    pub fn save_fav_group(&mut self, old: Option<&str>, name: &str, parent: &str) {
         let name = name.trim();
         if name.is_empty() {
             return;
@@ -355,13 +444,17 @@ impl App {
                 for g in self.settings.fav_groups.iter_mut().filter(|g| g.name == o) {
                     g.name = name.to_string();
                 }
+                for g in self.settings.fav_groups.iter_mut().filter(|g| g.parent == o) {
+                    g.parent = name.to_string();
+                }
                 for r in self.settings.fav_repos.iter_mut().filter(|r| r.group == o) {
                     r.group = name.to_string();
                 }
             }
             None => {
                 if !self.settings.fav_groups.iter().any(|g| g.name == name) {
-                    self.settings.fav_groups.push(FavGroup { name: name.to_string(), collapsed: false });
+                    self.settings.fav_groups.push(FavGroup { name: name.to_string(), collapsed: false, parent: parent.to_string() });
+                    self.unfold_fav_group(parent);
                 }
             }
         }
@@ -455,9 +548,10 @@ impl App {
             let small = FontId::proportional(12.0);
             for row in &list {
                 match *row {
-                    Row::Group(gi) => {
+                    Row::Group(gi, depth) => {
                         let g = self.settings.fav_groups[gi].clone();
-                        let count = self.settings.fav_repos.iter().filter(|r| r.group == g.name).count();
+                        let inside = subtree(&self.settings.fav_groups, &g.name);
+                        let count = self.settings.fav_repos.iter().filter(|r| inside.contains(&r.group)).count();
                         let (r, resp) = ui.allocate_exact_size(vec2(w, GROUP_H), Sense::click());
                         let p = ui.painter();
                         let hover_drop = resp.dnd_hover_payload::<FavDrag>().is_some();
@@ -468,30 +562,53 @@ impl App {
                             p.rect_filled(r.shrink2(vec2(4.0, 1.0)), 4.0, theme::HOVER());
                         }
                         let cy = r.center().y;
+                        let x = r.left() + INDENT * depth as f32;
                         let chev = if g.collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-                        theme::paint_icon(p, Rect::from_center_size(pos2(r.left() + 14.0, cy), vec2(11.0, 11.0)), chev, theme::TEXT_MID());
-                        theme::paint_icon(p, Rect::from_center_size(pos2(r.left() + 32.0, cy), vec2(15.0, 15.0)), Icon::Folder, theme::TEXT_MID());
-                        let t = p.text(pos2(r.left() + 46.0, cy), egui::Align2::LEFT_CENTER, &g.name, font.clone(), theme::TEXT());
+                        theme::paint_icon(p, Rect::from_center_size(pos2(x + 14.0, cy), vec2(11.0, 11.0)), chev, theme::TEXT_MID());
+                        theme::paint_icon(p, Rect::from_center_size(pos2(x + 32.0, cy), vec2(15.0, 15.0)), Icon::Folder, theme::TEXT_MID());
+                        let t = p.text(pos2(x + 46.0, cy), egui::Align2::LEFT_CENTER, &g.name, font.clone(), theme::TEXT());
                         p.text(pos2(t.right() + 7.0, cy), egui::Align2::LEFT_CENTER, format!("{count}"), small.clone(), theme::TEXT_DIM());
                         if let Some(d) = resp.dnd_release_payload::<FavDrag>() {
                             act = Some(Action::Move { from: d.0.clone(), group: g.name.clone(), before: None });
                         } else if resp.clicked() {
                             act = Some(Action::Fold(gi));
                         }
+                        // Where the group can be moved: not into itself or a group inside it.
+                        let inside_names = &inside;
+                        let targets: Vec<(String, String)> = self.settings.fav_groups.iter().filter(|x| !inside_names.contains(&x.name)).map(|x| (x.name.clone(), group_path(&self.settings.fav_groups, &x.name))).collect();
+                        let at_top = top_level(&self.settings.fav_groups, &g);
                         resp.context_menu(|ui| {
+                            ui.set_min_width(180.0);
+                            if ui.button(tr("New Subgroup…")).clicked() {
+                                act = Some(Action::NewGroup(g.name.clone()));
+                            }
                             if ui.button(tr("Rename Group…")).clicked() {
                                 act = Some(Action::RenameGroup(g.name.clone()));
                             }
-                            if ui.button(tr("Delete Group")).on_hover_text(tr("The repositories in it stay in Favorites")).clicked() {
+                            ui.menu_button(tr("Move to Group"), |ui| {
+                                for (name, path) in &targets {
+                                    if ui.add_enabled(*name != g.parent, egui::Button::new(path)).clicked() {
+                                        act = Some(Action::MoveGroup { name: g.name.clone(), parent: name.clone() });
+                                    }
+                                }
+                                if !targets.is_empty() {
+                                    ui.separator();
+                                }
+                                if ui.add_enabled(!at_top, egui::Button::new(tr("Top Level"))).clicked() {
+                                    act = Some(Action::MoveGroup { name: g.name.clone(), parent: String::new() });
+                                }
+                            });
+                            if ui.button(tr("Delete Group")).on_hover_text(tr("The repositories and groups in it move to the group above; nothing leaves Favorites")).clicked() {
                                 act = Some(Action::DeleteGroup(g.name.clone()));
                             }
                             ui.separator();
                             if ui.button(tr("New Group…")).clicked() {
-                                act = Some(Action::NewGroup);
+                                act = Some(Action::NewGroup(String::new()));
                             }
                         });
                     }
-                    Row::Repo(ri, in_group) => {
+                    Row::Repo(ri, depth) => {
+                        let in_group = depth > 0;
                         let fav = self.settings.fav_repos[ri].clone();
                         let name = repo_name(&fav.path);
                         let info = self.fav.info.get(&fav.path);
@@ -510,7 +627,7 @@ impl App {
                             // Dropped here: it goes before this repository, in its group.
                             p.line_segment([pos2(r.left() + 8.0, r.top() + 0.5), pos2(r.right() - 8.0, r.top() + 0.5)], Stroke::new(2.0, theme::ACCENT()));
                         }
-                        let x0 = r.left() + if in_group { 30.0 } else { 12.0 };
+                        let x0 = r.left() + if in_group { 30.0 + INDENT * (depth - 1) as f32 } else { 12.0 };
                         let missing = info.is_some_and(|i| i.missing);
                         paint_avatar(p, Rect::from_min_size(pos2(x0, r.center().y - 13.0), vec2(26.0, 26.0)), &name);
                         let tx = x0 + 36.0;
@@ -596,7 +713,7 @@ impl App {
                         } else if resp.clicked() && !active {
                             act = Some(Action::Preview(fav.path.clone()));
                         }
-                        let groups: Vec<String> = self.settings.fav_groups.iter().map(|g| g.name.clone()).collect();
+                        let groups: Vec<(String, String)> = self.settings.fav_groups.iter().map(|g| (g.name.clone(), group_path(&self.settings.fav_groups, &g.name))).collect();
                         resp.context_menu(|ui| {
                             ui.set_min_width(200.0);
                             if ui.add_enabled(!active && !missing, egui::Button::new(tr("Open"))).clicked() {
@@ -607,8 +724,8 @@ impl App {
                             }
                             ui.separator();
                             ui.menu_button(tr("Move to Group"), |ui| {
-                                for g in &groups {
-                                    if ui.add_enabled(*g != fav.group, egui::Button::new(g)).clicked() {
+                                for (g, path) in &groups {
+                                    if ui.add_enabled(*g != fav.group, egui::Button::new(path)).clicked() {
                                         act = Some(Action::Move { from: fav.path.clone(), group: g.clone(), before: None });
                                     }
                                 }
@@ -619,7 +736,7 @@ impl App {
                                     act = Some(Action::Move { from: fav.path.clone(), group: String::new(), before: None });
                                 }
                                 if ui.button(tr("New Group…")).clicked() {
-                                    act = Some(Action::NewGroup);
+                                    act = Some(Action::NewGroup(String::new()));
                                 }
                             });
                             if ui.button(tr("Remove from Favorites")).clicked() {
@@ -643,7 +760,7 @@ impl App {
             }
             resp.context_menu(|ui| {
                 if ui.button(tr("New Group…")).clicked() {
-                    act = Some(Action::NewGroup);
+                    act = Some(Action::NewGroup(String::new()));
                 }
                 if ui.add_enabled(current.as_ref().is_some_and(|p| !self.settings.is_fav_repo(p)), egui::Button::new(tr("Add the Open Repository"))).clicked() {
                     act = Some(Action::AddCurrent);
@@ -679,9 +796,7 @@ impl App {
             }
             Action::Move { from, group, before } => {
                 move_repo(&mut self.settings.fav_repos, &from, &group, before.as_deref());
-                if let Some(g) = self.settings.fav_groups.iter_mut().find(|g| g.name == group) {
-                    g.collapsed = false;
-                }
+                self.unfold_fav_group(&group);
                 self.save_settings();
             }
             Action::Fold(gi) => {
@@ -690,15 +805,18 @@ impl App {
                 }
                 self.save_settings();
             }
-            Action::RenameGroup(name) => self.dialog = Some(Dialog::FavGroup { old: Some(name.clone()), name }),
+            Action::RenameGroup(name) => self.dialog = Some(Dialog::FavGroup { old: Some(name.clone()), name, parent: String::new() }),
             Action::DeleteGroup(name) => {
-                self.settings.fav_groups.retain(|g| g.name != name);
-                for r in self.settings.fav_repos.iter_mut().filter(|r| r.group == name) {
-                    r.group.clear();
-                }
+                delete_group(&mut self.settings.fav_groups, &mut self.settings.fav_repos, &name);
                 self.save_settings();
             }
-            Action::NewGroup => self.dialog = Some(Dialog::FavGroup { old: None, name: String::new() }),
+            Action::NewGroup(parent) => self.dialog = Some(Dialog::FavGroup { old: None, name: String::new(), parent }),
+            Action::MoveGroup { name, parent } => {
+                if move_group(&mut self.settings.fav_groups, &name, &parent) {
+                    self.unfold_fav_group(&parent);
+                    self.save_settings();
+                }
+            }
             Action::AddCurrent => self.add_current_to_favorites(),
             Action::RemoveCurrent => {
                 if let Some(p) = self.repo.as_ref().map(|r| r.path.clone()) {
@@ -709,13 +827,28 @@ impl App {
         }
     }
 
+    /// Open group `name` and the groups it sits in, so what was put there can be seen.
+    fn unfold_fav_group(&mut self, name: &str) {
+        let mut at = name.to_string();
+        let mut seen = HashSet::new();
+        while !at.is_empty() && seen.insert(at.clone()) {
+            let Some(g) = self.settings.fav_groups.iter_mut().find(|g| g.name == at) else { break };
+            g.collapsed = false;
+            at = g.parent.clone();
+        }
+    }
+
     /// Screenshot helper: a few favourites in a group, read synchronously.
     pub fn demo_favorites(&mut self, paths: &[PathBuf]) {
-        self.settings.fav_groups = vec![FavGroup { name: "Work".into(), collapsed: false }, FavGroup { name: "Archive".into(), collapsed: true }];
+        self.settings.fav_groups = vec![
+            FavGroup { name: "Work".into(), collapsed: false, parent: String::new() },
+            FavGroup { name: "Services".into(), collapsed: false, parent: "Work".into() },
+            FavGroup { name: "Archive".into(), collapsed: true, parent: String::new() },
+        ];
         self.settings.fav_repos = paths
             .iter()
             .enumerate()
-            .map(|(i, p)| FavRepo { path: p.clone(), group: if i == 0 { String::new() } else { "Work".into() } })
+            .map(|(i, p)| FavRepo { path: p.clone(), group: match i { 0 => "Services".into(), 1 => String::new(), _ => "Work".into() } })
             .collect();
         self.settings.fav_repos.push(FavRepo { path: PathBuf::from("/tmp/refbraid-demo/old-prototype"), group: String::new() });
         for p in self.settings.fav_repos.iter().map(|r| r.path.clone()).collect::<Vec<_>>() {
@@ -749,10 +882,42 @@ mod tests {
     #[test]
     fn groups_come_first_and_fold() {
         let repos = vec![fav("/a", ""), fav("/b", "Work"), fav("/c", "Gone"), fav("/d", "Work")];
-        let mut groups = vec![FavGroup { name: "Work".into(), collapsed: false }];
-        assert_eq!(rows(&repos, &groups), vec![Row::Group(0), Row::Repo(1, true), Row::Repo(3, true), Row::Repo(0, false), Row::Repo(2, false)]);
+        let mut groups = vec![group("Work", "")];
+        assert_eq!(rows(&repos, &groups), vec![Row::Group(0, 0), Row::Repo(1, 1), Row::Repo(3, 1), Row::Repo(0, 0), Row::Repo(2, 0)]);
         groups[0].collapsed = true;
-        assert_eq!(rows(&repos, &groups), vec![Row::Group(0), Row::Repo(0, false), Row::Repo(2, false)]);
+        assert_eq!(rows(&repos, &groups), vec![Row::Group(0, 0), Row::Repo(0, 0), Row::Repo(2, 0)]);
+    }
+
+    fn group(name: &str, parent: &str) -> FavGroup {
+        FavGroup { name: name.into(), collapsed: false, parent: parent.into() }
+    }
+
+    #[test]
+    fn subgroups_sit_inside_their_group() {
+        // A subgroup listed before its group still comes under it, before the repositories.
+        let repos = vec![fav("/a", "Api"), fav("/b", "Work"), fav("/c", "")];
+        let mut groups = vec![group("Api", "Work"), group("Work", ""), group("Old", "Gone")];
+        assert_eq!(rows(&repos, &groups), vec![Row::Group(1, 0), Row::Group(0, 1), Row::Repo(0, 2), Row::Repo(1, 1), Row::Group(2, 0), Row::Repo(2, 0)]);
+        // A folded group hides its subgroups too.
+        groups[1].collapsed = true;
+        assert_eq!(rows(&repos, &groups), vec![Row::Group(1, 0), Row::Group(2, 0), Row::Repo(2, 0)]);
+        assert_eq!(group_path(&groups, "Api"), "Work / Api");
+        // Not into itself or into a group inside it.
+        assert!(!move_group(&mut groups, "Work", "Api"));
+        assert!(!move_group(&mut groups, "Work", "Work"));
+        assert!(move_group(&mut groups, "Old", "Api"));
+        assert_eq!(group_path(&groups, "Old"), "Work / Api / Old");
+        // Groups pointing at each other in a circle are still shown, once each.
+        let circle = vec![group("X", "Y"), group("Y", "X")];
+        assert_eq!(rows(&[], &circle), vec![Row::Group(0, 0), Row::Group(1, 1)]);
+        // Deleting a group moves what is in it one level up.
+        let mut repos = repos;
+        delete_group(&mut groups, &mut repos, "Api");
+        assert_eq!(repos[0].group, "Work");
+        assert_eq!(groups.iter().find(|g| g.name == "Old").unwrap().parent, "Work");
+        delete_group(&mut groups, &mut repos, "Work");
+        assert_eq!((repos[0].group.as_str(), repos[1].group.as_str()), ("", ""));
+        assert_eq!(groups.iter().find(|g| g.name == "Old").unwrap().parent, "");
     }
 
     #[test]

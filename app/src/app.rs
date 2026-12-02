@@ -784,7 +784,8 @@ pub enum Dialog {
     /// joining them: merge or rebase. `counts` = (local commits, incoming commits).
     DivergentPull { args: Vec<String>, target: String, counts: Option<(usize, usize)>, rebase: bool, remember: bool },
     /// New group in the Favorites panel, or rename of `old`.
-    FavGroup { old: Option<String>, name: String },
+    /// `parent`: the group a new one is made in (empty: at the top).
+    FavGroup { old: Option<String>, name: String, parent: String },
     /// Help → About: the program's version and the git it uses.
     About { git: String },
     /// Help → Changelog: what changed in each version.

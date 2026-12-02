@@ -164,7 +164,7 @@ impl App {
         }
         let mut keep = true;
         let mut job: Option<Job> = None;
-        let mut group_done: Option<(Option<String>, String)> = None;
+        let mut group_done: Option<(Option<String>, String, String)> = None;
         let mut next: Option<Dialog> = None;
         let mut always_smart = false;
         let mut merge_choice: Option<(u8, bool, String, String)> = None;
@@ -202,6 +202,7 @@ impl App {
             Dialog::DivergentPull { .. } => "Branches Have Diverged".into(),
             Dialog::About { .. } => "About RefBraid".into(),
             Dialog::Changelog => "Changelog".into(),
+            Dialog::FavGroup { old: None, parent, .. } if !parent.is_empty() => "New Subgroup".into(),
             Dialog::FavGroup { old: None, .. } => "New Group".into(),
             Dialog::FavGroup { old: Some(_), .. } => "Rename Group".into(),
             Dialog::EditMessage { .. } => "Edit Commit Message".into(),
@@ -695,10 +696,14 @@ impl App {
                         keep = false;
                     }
                 }
-                Dialog::FavGroup { old, name } => {
+                Dialog::FavGroup { old, name, parent } => {
                     let taken = self.settings.fav_groups.iter().any(|g| g.name == name.trim() && Some(&g.name) != old.as_ref());
                     let valid = !name.trim().is_empty() && !taken;
                     if body {
+                        if old.is_none() && !parent.is_empty() {
+                            ui.label(RichText::new(trf("In the group {}", &[parent])).color(theme::TEXT_DIM()));
+                            ui.add_space(6.0);
+                        }
                         ui.label(RichText::new(tr("Group name")).color(theme::TEXT_MID()));
                         ui.add_space(4.0);
                         line(ui, name, true);
@@ -709,7 +714,7 @@ impl App {
                     } else {
                         let (ok, cancel) = form::ok_cancel(ui, if old.is_some() { "Rename" } else { "Create" }, valid, enter);
                         if ok {
-                            group_done = Some((old.clone(), name.clone()));
+                            group_done = Some((old.clone(), name.clone(), parent.clone()));
                             keep = false;
                         }
                         if cancel {
@@ -917,8 +922,8 @@ impl App {
         if let Some(j) = job {
             self.run_job(j);
         }
-        if let Some((old, name)) = group_done {
-            self.save_fav_group(old.as_deref(), &name);
+        if let Some((old, name, parent)) = group_done {
+            self.save_fav_group(old.as_deref(), &name, &parent);
         }
     }
 }
