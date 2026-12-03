@@ -697,20 +697,17 @@ impl App {
                     }
                 }
                 Dialog::FavGroup { old, name, parent } => {
-                    let taken = self.settings.fav_groups.iter().any(|g| g.name == name.trim() && Some(&g.name) != old.as_ref());
-                    let valid = !name.trim().is_empty() && !taken;
+                    // Several groups may have the same name: they are told apart by an id.
+                    let valid = !name.trim().is_empty();
+                    let in_group = self.settings.fav_groups.iter().find(|g| g.id == *parent).map(|g| g.name.clone()).unwrap_or_default();
                     if body {
                         if old.is_none() && !parent.is_empty() {
-                            ui.label(RichText::new(trf("In the group {}", &[parent])).color(theme::TEXT_DIM()));
+                            ui.label(RichText::new(trf("In the group {}", &[&in_group])).color(theme::TEXT_DIM()));
                             ui.add_space(6.0);
                         }
                         ui.label(RichText::new(tr("Group name")).color(theme::TEXT_MID()));
                         ui.add_space(4.0);
                         line(ui, name, true);
-                        if taken {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(tr("There is already a group with this name.")).color(theme::RED()));
-                        }
                     } else {
                         let (ok, cancel) = form::ok_cancel(ui, if old.is_some() { "Rename" } else { "Create" }, valid, enter);
                         if ok {

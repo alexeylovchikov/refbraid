@@ -156,7 +156,7 @@ pub enum Row {
 
 /// Whether a group sits at the top: no parent, or one that is not there.
 fn top_level(groups: &[FavGroup], g: &FavGroup) -> bool {
-    g.parent.is_empty() || g.parent == g.name || !groups.iter().any(|x| x.name == g.parent)
+    g.parent.is_empty() || g.parent == g.id || !groups.iter().any(|x| x.id == g.parent)
 }
 
 pub fn rows(repos: &[FavRepo], groups: &[FavGroup]) -> Vec<Row> {
@@ -170,18 +170,18 @@ pub fn rows(repos: &[FavRepo], groups: &[FavGroup]) -> Vec<Row> {
             // What is inside is still taken, so it does not come up again at the top.
             let mut inner = vec![];
             for (ci, c) in groups.iter().enumerate() {
-                if c.parent == g.name && ci != gi {
+                if c.parent == g.id && ci != gi {
                     emit(ci, depth + 1, repos, groups, seen, &mut inner);
                 }
             }
             return;
         }
         for (ci, c) in groups.iter().enumerate() {
-            if c.parent == g.name && ci != gi {
+            if c.parent == g.id && ci != gi {
                 emit(ci, depth + 1, repos, groups, seen, out);
             }
         }
-        out.extend(repos.iter().enumerate().filter(|(_, r)| r.group == g.name).map(|(i, _)| Row::Repo(i, depth + 1)));
+        out.extend(repos.iter().enumerate().filter(|(_, r)| r.group == g.id).map(|(i, _)| Row::Repo(i, depth + 1)));
     }
     let mut out = vec![];
     let mut seen = HashSet::new();
@@ -194,16 +194,16 @@ pub fn rows(repos: &[FavRepo], groups: &[FavGroup]) -> Vec<Row> {
     for gi in 0..groups.len() {
         emit(gi, 0, repos, groups, &mut seen, &mut out);
     }
-    let known: HashSet<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+    let known: HashSet<&str> = groups.iter().map(|g| g.id.as_str()).collect();
     out.extend(repos.iter().enumerate().filter(|(_, r)| !known.contains(r.group.as_str())).map(|(i, _)| Row::Repo(i, 0)));
     out
 }
 
-/// `name` and the groups inside it, at any depth.
+/// Group `name` (an id) and the groups inside it, at any depth.
 fn subtree(groups: &[FavGroup], name: &str) -> HashSet<String> {
     let mut out = HashSet::from([name.to_string()]);
     loop {
-        let more: Vec<String> = groups.iter().filter(|g| out.contains(&g.parent) && !out.contains(&g.name)).map(|g| g.name.clone()).collect();
+        let more: Vec<String> = groups.iter().filter(|g| out.contains(&g.parent) && !out.contains(&g.id)).map(|g| g.id.clone()).collect();
         if more.is_empty() {
             return out;
         }
@@ -211,19 +211,24 @@ fn subtree(groups: &[FavGroup], name: &str) -> HashSet<String> {
     }
 }
 
-/// The groups from the top down to `name`, for menus: "Work / Backend".
-fn group_path(groups: &[FavGroup], name: &str) -> String {
-    let mut parts = vec![name.to_string()];
-    let mut at = name.to_string();
-    while let Some(g) = groups.iter().find(|g| g.name == at).filter(|g| !top_level(groups, g)) {
-        if parts.contains(&g.parent) {
+/// The names of the groups from the top down to group `id`, for menus: "Work / Backend".
+fn group_path(groups: &[FavGroup], id: &str) -> String {
+    let name = |id: &str| groups.iter().find(|g| g.id == id).map(|g| g.name.clone()).unwrap_or_default();
+    let mut ids = vec![id.to_string()];
+    let mut at = id.to_string();
+    while let Some(g) = groups.iter().find(|g| g.id == at).filter(|g| !top_level(groups, g)) {
+        if ids.contains(&g.parent) {
             break;
         }
-        parts.push(g.parent.clone());
+        ids.push(g.parent.clone());
         at = g.parent.clone();
     }
-    parts.reverse();
-    parts.join(" / ")
+    ids.iter().rev().map(|i| name(i)).collect::<Vec<_>>().join(" / ")
+}
+
+/// A new group's id: one no group has.
+pub fn new_group_id(groups: &[FavGroup]) -> String {
+    (1..).map(|n| format!("#{n}")).find(|id| !groups.iter().any(|g| g.id == *id)).unwrap_or_default()
 }
 
 /// Put group `name` into `parent` ("" = at the top); not into itself or a group inside it.
@@ -231,7 +236,7 @@ pub fn move_group(groups: &mut [FavGroup], name: &str, parent: &str) -> bool {
     if !parent.is_empty() && subtree(groups, name).contains(parent) {
         return false;
     }
-    for g in groups.iter_mut().filter(|g| g.name == name) {
+    for g in groups.iter_mut().filter(|g| g.id == name) {
         g.parent = parent.to_string();
     }
     true
@@ -239,9 +244,9 @@ pub fn move_group(groups: &mut [FavGroup], name: &str, parent: &str) -> bool {
 
 /// Delete group `name`: what was in it, repositories and subgroups, goes to its parent.
 pub fn delete_group(groups: &mut Vec<FavGroup>, repos: &mut [FavRepo], name: &str) {
-    let Some(g) = groups.iter().find(|g| g.name == name).cloned() else { return };
+    let Some(g) = groups.iter().find(|g| g.id == name).cloned() else { return };
     let up = if top_level(groups, &g) { String::new() } else { g.parent.clone() };
-    groups.retain(|x| x.name != name);
+    groups.retain(|x| x.id != name);
     for x in groups.iter_mut().filter(|x| x.parent == name) {
         x.parent = up.clone();
     }
@@ -432,30 +437,23 @@ impl App {
         }
     }
 
-    /// Create a group in `parent` ("" = at the top), or rename `old` (the repositories and
-    /// subgroups in it follow).
+    /// Create a group in `parent` (an id; "" = at the top), or rename group `old` (an id).
     pub fn save_fav_group(&mut self, old: Option<&str>, name: &str, parent: &str) {
         let name = name.trim();
         if name.is_empty() {
             return;
         }
         match old {
+            // Only the name changes: everything points at the id.
             Some(o) => {
-                for g in self.settings.fav_groups.iter_mut().filter(|g| g.name == o) {
+                for g in self.settings.fav_groups.iter_mut().filter(|g| g.id == o) {
                     g.name = name.to_string();
-                }
-                for g in self.settings.fav_groups.iter_mut().filter(|g| g.parent == o) {
-                    g.parent = name.to_string();
-                }
-                for r in self.settings.fav_repos.iter_mut().filter(|r| r.group == o) {
-                    r.group = name.to_string();
                 }
             }
             None => {
-                if !self.settings.fav_groups.iter().any(|g| g.name == name) {
-                    self.settings.fav_groups.push(FavGroup { name: name.to_string(), collapsed: false, parent: parent.to_string() });
-                    self.unfold_fav_group(parent);
-                }
+                let id = new_group_id(&self.settings.fav_groups);
+                self.settings.fav_groups.push(FavGroup { id, name: name.to_string(), collapsed: false, parent: parent.to_string() });
+                self.unfold_fav_group(parent);
             }
         }
         self.save_settings();
@@ -550,7 +548,7 @@ impl App {
                 match *row {
                     Row::Group(gi, depth) => {
                         let g = self.settings.fav_groups[gi].clone();
-                        let inside = subtree(&self.settings.fav_groups, &g.name);
+                        let inside = subtree(&self.settings.fav_groups, &g.id);
                         let count = self.settings.fav_repos.iter().filter(|r| inside.contains(&r.group)).count();
                         let (r, resp) = ui.allocate_exact_size(vec2(w, GROUP_H), Sense::click());
                         let p = ui.painter();
@@ -569,37 +567,37 @@ impl App {
                         let t = p.text(pos2(x + 46.0, cy), egui::Align2::LEFT_CENTER, &g.name, font.clone(), theme::TEXT());
                         p.text(pos2(t.right() + 7.0, cy), egui::Align2::LEFT_CENTER, format!("{count}"), small.clone(), theme::TEXT_DIM());
                         if let Some(d) = resp.dnd_release_payload::<FavDrag>() {
-                            act = Some(Action::Move { from: d.0.clone(), group: g.name.clone(), before: None });
+                            act = Some(Action::Move { from: d.0.clone(), group: g.id.clone(), before: None });
                         } else if resp.clicked() {
                             act = Some(Action::Fold(gi));
                         }
                         // Where the group can be moved: not into itself or a group inside it.
                         let inside_names = &inside;
-                        let targets: Vec<(String, String)> = self.settings.fav_groups.iter().filter(|x| !inside_names.contains(&x.name)).map(|x| (x.name.clone(), group_path(&self.settings.fav_groups, &x.name))).collect();
+                        let targets: Vec<(String, String)> = self.settings.fav_groups.iter().filter(|x| !inside_names.contains(&x.id)).map(|x| (x.id.clone(), group_path(&self.settings.fav_groups, &x.id))).collect();
                         let at_top = top_level(&self.settings.fav_groups, &g);
                         resp.context_menu(|ui| {
                             ui.set_min_width(180.0);
                             if ui.button(tr("New Subgroup…")).clicked() {
-                                act = Some(Action::NewGroup(g.name.clone()));
+                                act = Some(Action::NewGroup(g.id.clone()));
                             }
                             if ui.button(tr("Rename Group…")).clicked() {
-                                act = Some(Action::RenameGroup(g.name.clone()));
+                                act = Some(Action::RenameGroup(g.id.clone()));
                             }
                             ui.menu_button(tr("Move to Group"), |ui| {
                                 for (name, path) in &targets {
                                     if ui.add_enabled(*name != g.parent, egui::Button::new(path)).clicked() {
-                                        act = Some(Action::MoveGroup { name: g.name.clone(), parent: name.clone() });
+                                        act = Some(Action::MoveGroup { name: g.id.clone(), parent: name.clone() });
                                     }
                                 }
                                 if !targets.is_empty() {
                                     ui.separator();
                                 }
                                 if ui.add_enabled(!at_top, egui::Button::new(tr("Top Level"))).clicked() {
-                                    act = Some(Action::MoveGroup { name: g.name.clone(), parent: String::new() });
+                                    act = Some(Action::MoveGroup { name: g.id.clone(), parent: String::new() });
                                 }
                             });
                             if ui.button(tr("Delete Group")).on_hover_text(tr("The repositories and groups in it move to the group above; nothing leaves Favorites")).clicked() {
-                                act = Some(Action::DeleteGroup(g.name.clone()));
+                                act = Some(Action::DeleteGroup(g.id.clone()));
                             }
                             ui.separator();
                             if ui.button(tr("New Group…")).clicked() {
@@ -713,7 +711,7 @@ impl App {
                         } else if resp.clicked() && !active {
                             act = Some(Action::Preview(fav.path.clone()));
                         }
-                        let groups: Vec<(String, String)> = self.settings.fav_groups.iter().map(|g| (g.name.clone(), group_path(&self.settings.fav_groups, &g.name))).collect();
+                        let groups: Vec<(String, String)> = self.settings.fav_groups.iter().map(|g| (g.id.clone(), group_path(&self.settings.fav_groups, &g.id))).collect();
                         resp.context_menu(|ui| {
                             ui.set_min_width(200.0);
                             if ui.add_enabled(!active && !missing, egui::Button::new(tr("Open"))).clicked() {
@@ -805,7 +803,10 @@ impl App {
                 }
                 self.save_settings();
             }
-            Action::RenameGroup(name) => self.dialog = Some(Dialog::FavGroup { old: Some(name.clone()), name, parent: String::new() }),
+            Action::RenameGroup(id) => {
+                let name = self.settings.fav_groups.iter().find(|g| g.id == id).map(|g| g.name.clone()).unwrap_or_default();
+                self.dialog = Some(Dialog::FavGroup { old: Some(id), name, parent: String::new() });
+            }
             Action::DeleteGroup(name) => {
                 delete_group(&mut self.settings.fav_groups, &mut self.settings.fav_repos, &name);
                 self.save_settings();
@@ -827,12 +828,12 @@ impl App {
         }
     }
 
-    /// Open group `name` and the groups it sits in, so what was put there can be seen.
+    /// Open group `name` (an id) and the groups it sits in, so what was put there can be seen.
     fn unfold_fav_group(&mut self, name: &str) {
         let mut at = name.to_string();
         let mut seen = HashSet::new();
         while !at.is_empty() && seen.insert(at.clone()) {
-            let Some(g) = self.settings.fav_groups.iter_mut().find(|g| g.name == at) else { break };
+            let Some(g) = self.settings.fav_groups.iter_mut().find(|g| g.id == at) else { break };
             g.collapsed = false;
             at = g.parent.clone();
         }
@@ -841,9 +842,9 @@ impl App {
     /// Screenshot helper: a few favourites in a group, read synchronously.
     pub fn demo_favorites(&mut self, paths: &[PathBuf]) {
         self.settings.fav_groups = vec![
-            FavGroup { name: "Work".into(), collapsed: false, parent: String::new() },
-            FavGroup { name: "Services".into(), collapsed: false, parent: "Work".into() },
-            FavGroup { name: "Archive".into(), collapsed: true, parent: String::new() },
+            FavGroup { id: "Work".into(), name: "Work".into(), collapsed: false, parent: String::new() },
+            FavGroup { id: "Services".into(), name: "Services".into(), collapsed: false, parent: "Work".into() },
+            FavGroup { id: "Archive".into(), name: "Archive".into(), collapsed: true, parent: String::new() },
         ];
         self.settings.fav_repos = paths
             .iter()
@@ -889,7 +890,28 @@ mod tests {
     }
 
     fn group(name: &str, parent: &str) -> FavGroup {
-        FavGroup { name: name.into(), collapsed: false, parent: parent.into() }
+        FavGroup { id: name.into(), name: name.into(), collapsed: false, parent: parent.into() }
+    }
+
+    #[test]
+    fn groups_may_have_the_same_name() {
+        // "stage" in two groups: told apart by the id, shown by the name.
+        let mut groups = vec![group("Donor", ""), group("Blood", "")];
+        for parent in ["Donor", "Blood"] {
+            let id = new_group_id(&groups);
+            groups.push(FavGroup { id, name: "stage".into(), collapsed: false, parent: parent.into() });
+        }
+        assert_eq!((groups[2].id.as_str(), groups[3].id.as_str()), ("#1", "#2"));
+        let repos = vec![fav("/a", "#1"), fav("/b", "#2")];
+        assert_eq!(rows(&repos, &groups), vec![Row::Group(0, 0), Row::Group(2, 1), Row::Repo(0, 2), Row::Group(1, 0), Row::Group(3, 1), Row::Repo(1, 2)]);
+        assert_eq!((group_path(&groups, "#1"), group_path(&groups, "#2")), ("Donor / stage".to_string(), "Blood / stage".to_string()));
+        // Deleting one leaves the other where it is.
+        let mut repos = repos;
+        delete_group(&mut groups, &mut repos, "#1");
+        assert_eq!((repos[0].group.as_str(), repos[1].group.as_str()), ("Donor", "#2"));
+        // Written and read back: the ids stay; a line of an older version takes its name as the id.
+        let back: Vec<FavGroup> = groups.iter().map(|g| FavGroup::from_line(&g.line())).chain([FavGroup::from_line("Old\t1")]).collect();
+        assert_eq!(back.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.parent.as_str(), g.collapsed)).collect::<Vec<_>>(), [("Donor", "Donor", "", false), ("Blood", "Blood", "", false), ("#2", "stage", "Blood", false), ("Old", "Old", "", true)]);
     }
 
     #[test]

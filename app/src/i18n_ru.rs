@@ -302,7 +302,6 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("Choose how to bring the incoming commits in:", "Выберите, как принять входящие коммиты:"),
     ("Remember for this repository (don't ask again)", "Запомнить для этого репозитория (не спрашивать)"),
     ("Group name", "Название группы"),
-    ("There is already a group with this name.", "Группа с таким названием уже есть."),
     ("Copy Version", "Копировать версию"),
     ("Save", "Сохранить"),
     ("Enable external tools", "Включить внешние инструменты"),

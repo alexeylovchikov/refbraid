@@ -93,12 +93,31 @@ pub struct FavRepo {
     pub group: String,
 }
 
+impl FavGroup {
+    /// The value of a `favgroup=` line: name, folded, parent, id, apart by tabs.
+    pub fn line(&self) -> String {
+        let tab1 = |s: &str| esc(s).replace('\t', " ");
+        format!("{}\t{}\t{}\t{}", tab1(&self.name), if self.collapsed { 1 } else { 0 }, tab1(&self.parent), tab1(&self.id))
+    }
+
+    pub fn from_line(v: &str) -> FavGroup {
+        let mut f = v.split('\t');
+        let (name, collapsed, parent, id) = (f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().unwrap_or(""), f.next().unwrap_or(""));
+        // Before ids the names were unique and were what everything pointed at.
+        let id = if id.is_empty() { unesc(name) } else { unesc(id) };
+        FavGroup { id, name: unesc(name), collapsed: collapsed == "1", parent: unesc(parent) }
+    }
+}
+
 /// A group (folder) of the Favorites panel.
 #[derive(Default, Clone, PartialEq, Debug)]
 pub struct FavGroup {
+    /// What repositories (`FavRepo::group`) and subgroups (`parent`) know the group by; the
+    /// name alone may be the same for several groups. In a file written before ids, the name.
+    pub id: String,
     pub name: String,
     pub collapsed: bool,
-    /// The group it sits in; empty for a group at the top. Names are unique in the whole tree.
+    /// The id of the group it sits in; empty for a group at the top.
     pub parent: String,
 }
 
@@ -339,9 +358,7 @@ impl Settings {
                 let (group, path) = v.split_once('\t').unwrap_or(("", v));
                 s.fav_repos.push(FavRepo { path: PathBuf::from(unesc(path)), group: unesc(group) });
             } else if let Some(v) = line.strip_prefix("favgroup=") {
-                let mut f = v.split('\t');
-                let (name, collapsed, parent) = (f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().unwrap_or(""));
-                s.fav_groups.push(FavGroup { name: unesc(name), collapsed: collapsed == "1", parent: unesc(parent) });
+                s.fav_groups.push(FavGroup::from_line(v));
             } else if let Some(v) = line.strip_prefix("favwidth=") {
                 s.favorites_width = v.parse().unwrap_or(0.0);
             } else if let Some(v) = line.strip_prefix("fileswidth=") {
@@ -541,7 +558,7 @@ impl Settings {
         }
         let tab1 = |s: &str| esc(s).replace('\t', " ");
         for g in &self.fav_groups {
-            out.push_str(&format!("favgroup={}\t{}\t{}\n", tab1(&g.name), if g.collapsed { 1 } else { 0 }, tab1(&g.parent)));
+            out.push_str(&format!("favgroup={}\n", g.line()));
         }
         for r in &self.fav_repos {
             out.push_str(&format!("favrepo={}\t{}\n", tab1(&r.group), tab1(&r.path.display().to_string())));
