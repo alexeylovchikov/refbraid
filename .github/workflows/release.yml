@@ -107,8 +107,11 @@ jobs:
           if-no-files-found: error
 
   # One program for Apple silicon and Intel. Signed "ad hoc" only: no Apple certificate.
+  # Switched off for now (GitHub had no macOS runner to give for hours, and the release waited
+  # for it): to build it again, drop the `if` and put `macos` back into `needs` of `publish`.
   macos:
     name: macOS application
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,7 +157,7 @@ jobs:
   publish:
     name: Publish the release
     runs-on: ubuntu-latest
-    needs: [rpm, deb, appimage, windows, macos]
+    needs: [rpm, deb, appimage, windows]
     if: github.ref_type == 'tag'
     permissions:
       contents: write
