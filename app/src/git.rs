@@ -1095,6 +1095,58 @@ pub fn status(dir: &Path) -> Vec<StatusEntry> {
     v
 }
 
+/// A Git repository of its own inside the working folder that is neither a submodule nor a
+/// worktree of this repository (e.g. one `cargo init` made). Git shows such a folder only as
+/// "dir/" and can't add it, so it is listed apart with its own changes and committed into
+/// itself. `path` is relative to the outer repository (no slash at the end), the paths of
+/// `status` to the nested one.
+#[derive(Clone, Debug, Default)]
+pub struct Nested {
+    pub path: String,
+    /// The checked-out branch; None when detached.
+    pub branch: Option<String>,
+    /// False before its first commit.
+    pub has_head: bool,
+    pub status: Vec<StatusEntry>,
+}
+
+/// The `--git-common-dir` of a repository, as an absolute path.
+fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let out = run(dir, &["rev-parse", "--git-common-dir"]);
+    let p = PathBuf::from(out.stdout.trim());
+    out.ok.then(|| std::fs::canonicalize(if p.is_absolute() { p } else { dir.join(p) }).ok()).flatten()
+}
+
+/// Take the folders that are repositories out of `status` (untracked "dir/" entries, which
+/// `--untracked-files=all` shows only for a folder with a `.git`): the nested repositories are
+/// read, with the ones inside them; the worktrees of this repository are left out (the
+/// Branches tree lists them).
+pub fn split_nested(dir: &Path, status: &mut Vec<StatusEntry>) -> Vec<Nested> {
+    let dirs: Vec<String> = status.iter().filter(|e| e.is_untracked() && e.path.ends_with('/') && dir.join(&e.path).join(".git").exists()).map(|e| e.path.clone()).collect();
+    if dirs.is_empty() {
+        return vec![];
+    }
+    status.retain(|e| !dirs.contains(&e.path));
+    let ours = common_dir(dir);
+    let mut out = vec![];
+    for d in dirs {
+        let sub = dir.join(&d);
+        if ours.is_some() && common_dir(&sub) == ours {
+            continue;
+        }
+        let path = d.trim_end_matches('/').to_string();
+        let b = run(&sub, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let mut st = self::status(&sub);
+        let inner = split_nested(&sub, &mut st);
+        out.push(Nested { path: path.clone(), branch: b.ok.then(|| b.stdout.trim().to_string()), has_head: run(&sub, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok, status: st });
+        out.extend(inner.into_iter().map(|mut n| {
+            n.path = format!("{path}/{}", n.path);
+            n
+        }));
+    }
+    out
+}
+
 /// Show ignored files in the Changes view (set from the view options).
 pub static SHOW_IGNORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

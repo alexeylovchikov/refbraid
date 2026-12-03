@@ -105,6 +105,53 @@ pub struct LogTab {
 }
 
 impl Repo {
+    /// What tells an outside change: the repository's own Git folder and those of the
+    /// repositories nested in it (a commit made in one of them changes nothing here).
+    pub fn fingerprint_now(&self) -> u64 {
+        self.nested.iter().fold(git::fingerprint(&self.path), |h, n| h.rotate_left(5) ^ git::fingerprint(&self.path.join(&n.path)))
+    }
+
+    /// The nested repository a path of the Changes view ("app/src/x.rs") is in, and the path
+    /// inside it.
+    pub fn nested_of(&self, path: &str) -> Option<(&git::Nested, String)> {
+        // The deepest one first: "app/lib/…" belongs to "app/lib", not to "app".
+        self.nested.iter().filter_map(|n| path.strip_prefix(&n.path).and_then(|r| r.strip_prefix('/')).map(|r| (n, r.to_string()))).max_by_key(|(n, _)| n.path.len())
+    }
+
+    /// Whether a file of the Changes list goes into the commit (the list itself reads the two
+    /// sets once per frame).
+    #[cfg(test)]
+    pub fn is_checked(&self, path: &str) -> bool {
+        if self.nested_of(path).is_some() { self.nested_checked.contains(path) } else { !self.unchecked.contains(path) }
+    }
+
+    /// Take a file of the Changes list into the commit or out of it.
+    pub fn set_checked(&mut self, path: &str, on: bool) {
+        match (self.nested_of(path).is_some(), on) {
+            (true, true) => {
+                self.nested_checked.insert(path.to_string());
+            }
+            (true, false) => {
+                self.nested_checked.remove(path);
+            }
+            (false, true) => {
+                self.unchecked.remove(path);
+            }
+            (false, false) => {
+                self.unchecked.insert(path.to_string());
+            }
+        }
+    }
+
+    /// The checked files of each nested repository, by paths inside it.
+    pub fn nested_commit_files(&self) -> Vec<(String, Vec<StatusEntry>)> {
+        self.nested
+            .iter()
+            .map(|n| (n.path.clone(), n.status.iter().filter(|e| !e.is_conflict() && self.nested_checked.contains(&format!("{}/{}", n.path, e.path))).cloned().collect::<Vec<_>>()))
+            .filter(|(_, v)| !v.is_empty())
+            .collect()
+    }
+
     /// Take the open tab's log state out of the repository.
     pub fn take_log(&mut self) -> LogState {
         let mut s = LogState::default();
@@ -225,6 +272,11 @@ pub struct Repo {
     pub submodules: Vec<crate::submodule::Submodule>,
     /// Submodules taken out of the checked files by the program itself (only changes inside).
     pub auto_unchecked: HashSet<String>,
+    /// Repositories of their own inside the working folder, each with its changes.
+    pub nested: Vec<git::Nested>,
+    /// The checked files of nested repositories ("app/src/x.rs"). Unlike `unchecked` this
+    /// lists what goes in: a file of another repository is left out until it is checked.
+    pub nested_checked: HashSet<String>,
     /// Changed files that are kept in Git LFS.
     pub lfs_paths: HashSet<String>,
     /// The repository uses Git LFS at all (read with the changed files).
@@ -410,6 +462,8 @@ impl Repo {
             submodules: vec![],
             lfs_paths: HashSet::new(),
             auto_unchecked: HashSet::new(),
+            nested: vec![],
+            nested_checked: HashSet::new(),
             lfs_in_use: false,
             details_lfs: (0, HashSet::new()),
             eol_only: HashSet::new(),
@@ -450,6 +504,7 @@ pub struct StatusData {
     pub submodules: Vec<crate::submodule::Submodule>,
     pub lfs: HashSet<String>,
     pub lfs_in_use: bool,
+    pub nested: Vec<git::Nested>,
 }
 
 impl StatusData {
@@ -477,6 +532,10 @@ impl StatusData {
         repo.submodules = self.submodules;
         repo.lfs_paths = self.lfs;
         repo.lfs_in_use = self.lfs_in_use;
+        // A file that was committed and changed again is out of the commit again.
+        let listed: HashSet<String> = self.nested.iter().flat_map(|n| n.status.iter().map(move |e| format!("{}/{}", n.path, e.path))).collect();
+        repo.nested_checked.retain(|p| listed.contains(p));
+        repo.nested = self.nested;
     }
 }
 
@@ -1307,6 +1366,18 @@ impl App {
                         if view.contains("nestedpointer") {
                             app.show_commit = true;
                             app.open_worktree_diff("libs/charts");
+                        }
+                    }
+                }
+                // Repositories of their own inside the folder: their groups in the Changes list.
+                if view.contains("innerrepo") {
+                    if let Some(dir) = crate::demo::nested_example() {
+                        app.open(&dir);
+                        app.show_commit = true;
+                        if let Some(r) = app.repo.as_mut() {
+                            for p in ["app/Cargo.toml", "app/src/main.rs", "app/src/capture.rs"] {
+                                r.set_checked(p, true);
+                            }
                         }
                     }
                 }
@@ -2259,7 +2330,7 @@ impl App {
         Self::reload_log(repo);
         Self::reload_status(repo, wait);
         repo.stashes = git::stashes(&repo.path);
-        repo.fingerprint = git::fingerprint(&repo.path);
+        repo.fingerprint = repo.fingerprint_now();
     }
 
     /// Read the changed files on another thread; when they don't arrive within `wait`
@@ -2269,13 +2340,14 @@ impl App {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let ignored = if git::SHOW_IGNORED.load(std::sync::atomic::Ordering::Relaxed) { git::ignored(&path) } else { vec![] };
-            let status = git::status(&path);
+            let mut status = git::status(&path);
+            let nested = git::split_nested(&path, &mut status);
             // Worth a look only when something tracked is changed.
             let eol = if status.iter().any(|e| !e.is_untracked()) { git::eol_only(&path) } else { HashSet::new() };
             let submodules = crate::submodule::read(&path);
             let lfs_in_use = crate::lfs::in_use(&path);
             let lfs = if lfs_in_use { crate::lfs::tracked(&path, &status.iter().map(|e| e.path.clone()).collect::<Vec<_>>()) } else { HashSet::new() };
-            let _ = tx.send(StatusData { status, ignored, eol, submodules, lfs, lfs_in_use });
+            let _ = tx.send(StatusData { status, ignored, eol, submodules, lfs, lfs_in_use, nested });
             if let Some(ctx) = REPAINT.get() {
                 ctx.request_repaint();
             }
@@ -2596,6 +2668,10 @@ impl App {
     /// Stash Changes…: the files selected in Changes can be the only ones put aside.
     pub fn open_stash_dialog(&mut self) {
         let mut paths: Vec<String> = self.repo.as_ref().map(|r| if r.status_multi.is_empty() { r.status_selected.iter().cloned().collect() } else { r.status_multi.iter().cloned().collect() }).unwrap_or_default();
+        // Files of nested repositories can't be stashed from here.
+        if let Some(r) = self.repo.as_ref() {
+            paths.retain(|p| r.nested_of(p).is_none());
+        }
         paths.sort();
         self.dialog = Some(Dialog::Stash { message: String::new(), untracked: false, keep_index: false, paths, only: false });
     }
@@ -3192,6 +3268,7 @@ impl App {
             r.commit_msg.clear();
             r.amend = false;
             r.unchecked.clear();
+            r.nested_checked.clear();
         }
         // Skipping the hooks, another author and a date are for one commit only.
         self.commit_opts = Default::default();
@@ -3386,6 +3463,20 @@ impl App {
             return;
         }
         let Some(repo) = self.repo.as_ref() else { return };
+        if !repo.status.iter().any(|e| e.path == path) {
+            // A file of a nested repository: its diff is read there, to be looked at only
+            // (single changes are taken in or rolled back in that repository's own tab).
+            let Some((n, rel)) = repo.nested_of(path) else { return };
+            let Some(e) = n.status.iter().find(|e| e.path == rel) else { return };
+            let diff = git::worktree_diff(&repo.path.join(&n.path), e, n.has_head);
+            let subtitle = format!("{path}  ·  HEAD of {} vs Local Changes", n.path);
+            if let Some(i) = self.push_diff_as(file_name(path), subtitle, diff, how) {
+                self.diffs[i].worktree = None;
+                self.diffs[i].from_commit = false;
+                self.diffs[i].source = None;
+            }
+            return;
+        }
         let Some(e) = repo.status.iter().find(|e| e.path == path) else { return };
         let has_head = !repo.state.head_hash.is_empty();
         let source = CompareSource::Worktree { path: e.path.clone(), old_path: e.old_path.clone(), tracked: has_head && !e.is_untracked() && e.x != 'A' };

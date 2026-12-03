@@ -288,6 +288,46 @@ pub fn submodule_example() -> Option<PathBuf> {
     Some(b.dir)
 }
 
+/// A project with repositories of their own in its folder: "app" made by `cargo init` (no
+/// commit yet), "tools" with history and a change, and a changed file of the project itself.
+pub fn nested_example() -> Option<PathBuf> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let root = std::env::temp_dir().join("refbraid-demo").join(format!("nested-{stamp}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let make = |dir: PathBuf| -> Option<Builder> {
+        std::fs::create_dir_all(&dir).ok()?;
+        let b = Builder { dir, t: stamp as i64 - 3 * 86400 };
+        if !b.git(&["init", "-q", "-b", "master"], ALEX) {
+            return None;
+        }
+        b.git(&["config", "user.name", ALEX.0], ALEX);
+        b.git(&["config", "user.email", ALEX.1], ALEX);
+        Some(b)
+    };
+    let write = |b: &Builder, file: &str, text: &str| {
+        let _ = std::fs::create_dir_all(b.dir.join(file).parent().unwrap_or(&b.dir));
+        let _ = std::fs::write(b.dir.join(file), text);
+    };
+    let mut top = make(root.join("screenshot"))?;
+    write(&top, "README.md", "# Screenshot\n");
+    write(&top, "notes/plan.md", "- capture\n");
+    top.t += 3600;
+    top.git(&["add", "-A"], ALEX);
+    top.git(&["commit", "-q", "-m", "Start the project"], ALEX);
+    write(&top, "notes/plan.md", "- capture\n- beautify\n");
+    let app = make(top.dir.join("app"))?;
+    for (f, t) in [("Cargo.toml", "[package]\nname = \"app\"\n"), (".gitignore", "/target\n"), ("src/main.rs", "fn main() {}\n"), ("src/capture.rs", "pub fn grab() {}\n")] {
+        write(&app, f, t);
+    }
+    let mut tools = make(top.dir.join("tools"))?;
+    write(&tools, "build.sh", "cargo build\n");
+    tools.t += 3600;
+    tools.git(&["add", "-A"], DANA);
+    tools.git(&["commit", "-q", "-m", "Add the build script"], DANA);
+    write(&tools, "build.sh", "cargo build --release\n");
+    Some(top.dir)
+}
+
 #[allow(dead_code)]
 pub fn is_demo(p: &Path) -> bool {
     p.starts_with(std::env::temp_dir().join("refbraid-demo"))

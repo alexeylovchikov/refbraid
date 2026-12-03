@@ -41,6 +41,43 @@ pub fn commit_commands(checked: &[StatusEntry], op: Option<Operation>, message: 
     cmds
 }
 
+/// The commands that commit the checked files of a nested repository (paths inside it) into
+/// it, run from the outer one: the same as the Commit button there, each with `-C <folder>`.
+pub fn nested_commit_commands(folder: &str, checked: &[StatusEntry], message: &str) -> Vec<Vec<String>> {
+    if checked.is_empty() {
+        return vec![];
+    }
+    commit_commands(checked, None, message, false)
+        .into_iter()
+        .map(|c| {
+            let mut v = vec!["-C".to_string(), folder.to_string()];
+            v.extend(c);
+            v
+        })
+        .collect()
+}
+
+/// The commands of the Commit button with the checked files of nested repositories too
+/// (`nested`: each one's folder and checked files, by paths inside it). Those are committed
+/// with the same message after this repository's own commit, but not with `amend` or in the
+/// middle of an operation, which concern this repository only. `outer`: the commands for this
+/// repository when they are made otherwise (a commit of single changes); else they come from
+/// `commit_commands` — and none when only nested files are checked, since an empty list there
+/// would mean "change the message of the last commit".
+pub fn commit_all(checked: &[StatusEntry], outer: Option<Vec<Vec<String>>>, op: Option<Operation>, message: &str, amend: bool, nested: &[(String, Vec<StatusEntry>)]) -> Vec<Vec<String>> {
+    let mut cmds = match outer {
+        Some(c) => c,
+        None if checked.is_empty() && !amend && op.is_none() => vec![],
+        None => commit_commands(checked, op, message, amend),
+    };
+    if !amend && op.is_none() {
+        for (folder, files) in nested {
+            cmds.extend(nested_commit_commands(folder, files, message));
+        }
+    }
+    cmds
+}
+
 /// `git reset` to a commit in the chosen way.
 pub fn reset_args(mode: &ResetMode, hash: &str) -> Vec<String> {
     let flag = match mode {
@@ -314,5 +351,84 @@ mod tests {
         assert_eq!(changed(&view("-w")), ["return a + 1"]);
         // Only the file whose lines differ by their endings alone is marked.
         assert_eq!(git::eol_only(&r.dir).into_iter().collect::<Vec<_>>(), ["eol.txt"]);
+    }
+
+    #[test]
+    fn nested_repositories_are_listed_apart_and_committed_into_themselves() {
+        let r = TestRepo::new("ops-nested");
+        r.commit_file("top.txt", "top\n", "base");
+        // "app": made by "cargo init", no commit yet. "lib": a repository with history, and
+        // "lib/deep" one more inside it. "wt": a worktree of this repository in its folder.
+        for (d, commit) in [("app", false), ("lib", true), ("lib/deep", false)] {
+            std::fs::create_dir_all(r.dir.join(d)).unwrap();
+            assert!(git::run(&r.dir.join(d), &["init", "-q"]).ok);
+            r.git(&["-C", d, "config", "user.name", "Test"]);
+            r.git(&["-C", d, "config", "user.email", "test@example.com"]);
+            if commit {
+                r.write(&format!("{d}/old.txt"), "old\n");
+                r.git(&["-C", d, "add", "old.txt"]);
+                r.git(&["-C", d, "commit", "-qm", "lib base"]);
+            }
+        }
+        r.git(&["worktree", "add", "-q", "wt", "-b", "side"]);
+        r.write("app/src/main.rs", "fn main() {}\n");
+        r.write("app/Cargo.toml", "[package]\n");
+        r.write("lib/old.txt", "changed\n");
+        r.write("lib/deep/d.txt", "d\n");
+        r.write("loose.txt", "x\n");
+        let mut st = git::status(&r.dir);
+        let nested = git::split_nested(&r.dir, &mut st);
+        // Out of the list of this repository: nothing of them could be added here.
+        assert_eq!(st.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["loose.txt"]);
+        let shown: Vec<(String, bool, Vec<String>)> = nested.iter().map(|n| (n.path.clone(), n.has_head, n.status.iter().map(|e| format!("{}{} {}", e.x, e.y, e.path)).collect())).collect();
+        assert_eq!(shown, vec![
+            ("app".to_string(), false, vec!["?? Cargo.toml".to_string(), "?? src/main.rs".to_string()]),
+            ("lib".to_string(), true, vec![" M old.txt".to_string()]),
+            ("lib/deep".to_string(), false, vec!["?? d.txt".to_string()]),
+        ]);
+        // The first commit of "app", the next one of "lib", run from here; this one stays as it was.
+        let mut cmds = nested_commit_commands("app", &nested[0].status, "Add the sources");
+        cmds.extend(nested_commit_commands("lib", &nested[1].status, "Change old"));
+        assert!(nested_commit_commands("lib/deep", &[], "nothing").is_empty());
+        r.run(&cmds);
+        assert_eq!(r.git(&["-C", "app", "log", "--format=%s"]).trim(), "Add the sources");
+        assert_eq!(r.git(&["-C", "app", "ls-files"]).lines().collect::<Vec<_>>(), ["Cargo.toml", "src/main.rs"]);
+        assert_eq!(r.git(&["-C", "lib", "log", "--format=%s"]).lines().collect::<Vec<_>>(), ["Change old", "lib base"]);
+        assert_eq!(r.subjects("HEAD"), ["base"]);
+        // The options of the commit reach the nested one too.
+        let mut c = vec![vec!["-C".to_string(), "app".into(), "commit".into(), "-m".into(), "x".into()]];
+        crate::commit_view::add_commit_flags(&mut c, &["--signoff".to_string()]);
+        assert_eq!(c[0][3], "--signoff");
+        // The program lists them apart, out of the commit until checked.
+        let mut app = r.app();
+        let repo = app.repo.as_mut().unwrap();
+        // (The committed ones have nothing to show now; their groups stay away.)
+        assert_eq!(repo.nested.iter().map(|n| (n.path.as_str(), n.status.len())).collect::<Vec<_>>(), [("app", 0), ("lib", 0), ("lib/deep", 1)]);
+        assert!(!repo.is_checked("lib/deep/d.txt") && repo.is_checked("loose.txt"));
+        assert_eq!(repo.nested_of("lib/deep/d.txt").map(|(n, p)| (n.path.clone(), p)), Some(("lib/deep".to_string(), "d.txt".to_string())));
+        repo.set_checked("lib/deep/d.txt", true);
+        repo.set_checked("loose.txt", false);
+        let nested = repo.nested_commit_files();
+        assert_eq!(nested.iter().map(|(f, v)| (f.as_str(), v.len())).collect::<Vec<_>>(), [("lib/deep", 1)]);
+        // Only nested files checked: nothing at all for this repository (an empty list there
+        // would reword its last commit).
+        let only = commit_all(&[], None, None, "Deep", false, &nested);
+        assert_eq!(only, vec![vec!["-C", "lib/deep", "add", "--", "d.txt"], vec!["-C", "lib/deep", "commit", "-m", "Deep", "--", "d.txt"]]);
+        // Both: this repository first. With Amend or an operation, this repository only.
+        let loose = git::status(&r.dir);
+        assert_eq!(commit_all(&loose, None, None, "Both", false, &nested).len(), 4);
+        assert!(commit_all(&[], None, None, "Reword", true, &nested).iter().all(|c| c[0] != "-C"));
+        assert!(commit_all(&loose, None, Some(Operation::Merge), "Merge", false, &nested).iter().all(|c| c[0] != "-C"));
+        r.run(&only);
+        // Committed (the list is read again after every job), then changed again: out of the
+        // commit again.
+        settle(&mut app);
+        app.refresh();
+        assert_eq!(app.repo.as_ref().unwrap().nested.iter().find(|n| n.path == "lib/deep").map(|n| n.status.len()), Some(0));
+        r.write("lib/deep/d.txt", "d2\n");
+        app.refresh();
+        let repo = app.repo.as_ref().unwrap();
+        assert_eq!(repo.nested.iter().find(|n| n.path == "lib/deep").map(|n| n.status.len()), Some(1));
+        assert!(!repo.is_checked("lib/deep/d.txt"));
     }
 }

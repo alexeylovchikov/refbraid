@@ -1,7 +1,7 @@
 //! Commit panel (local changes, message, commit/push), stashes, diff viewer and console.
 
 use std::collections::{HashMap, HashSet};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::app::PartialSel;
 use crate::partial::{Disp, fold_rows};
 use crate::app::{App, CommitTab, Dialog, Job, Tab, Then, file_name, format_date, status_color};
@@ -233,7 +233,9 @@ pub fn commit_flags(signoff: bool, sign: bool, o: &CommitOpts) -> Vec<String> {
 pub fn add_commit_flags(cmds: &mut [Vec<String>], flags: &[String]) {
     for c in cmds.iter_mut() {
         let at = c.iter().position(|a| !a.starts_with("env:"));
-        if let Some(at) = at.filter(|&at| c[at] == "commit") {
+        // A command of a nested repository: "-C <folder> commit …".
+        let at = at.map(|at| if c[at] == "-C" { at + 2 } else { at });
+        if let Some(at) = at.filter(|&at| c.get(at).is_some_and(|a| a == "commit")) {
             c.splice(at + 1..at + 1, flags.iter().cloned());
         }
     }
@@ -359,6 +361,8 @@ enum Group {
     Changes,
     Unversioned,
     Ignored,
+    /// The changes of the n-th repository nested in the working folder (`Repo::nested`).
+    Nested(usize),
 }
 
 /// Ignored files are drawn in a muted olive, like in the IDE.
@@ -366,7 +370,7 @@ const C_IGNORED: Color32 = Color32::from_rgb(0x9a, 0x94, 0x5c);
 
 /// One line of the Changes view.
 enum Row {
-    Group { g: Group, title: &'static str, key: String, paths: Vec<String>, open: bool },
+    Group { g: Group, title: String, key: String, paths: Vec<String>, open: bool },
     Folder { g: Group, key: String, label: String, depth: usize, paths: Vec<String>, open: bool },
     File { e: StatusEntry, depth: usize, g: Group, show_dir: bool },
     /// With Amend: the last commit, whose files go into the amended one too.
@@ -390,10 +394,12 @@ impl Dir {
 }
 
 /// Folder tree rows for a group: folders first, single-folder chains joined ("src/main/java").
-fn tree_rows(items: &[StatusEntry], title: &str, g: Group, collapsed: &std::collections::HashSet<String>, rows: &mut Vec<Row>) {
+/// `base` is left out of the folders: the folder of a nested repository, which the group is.
+fn tree_rows(items: &[StatusEntry], title: &str, base: &str, g: Group, collapsed: &std::collections::HashSet<String>, rows: &mut Vec<Row>) {
     let mut root = Dir::default();
     for (i, e) in items.iter().enumerate() {
         let p = e.path.trim_end_matches('/');
+        let p = p.strip_prefix(base).unwrap_or(p);
         let mut d = &mut root;
         if let Some((dir, _)) = p.rsplit_once('/') {
             for part in dir.split('/') {
@@ -572,26 +578,40 @@ impl App {
             .show(ui, |ui| self.changes_list(ui));
     }
 
-    /// The groups of the Changes view, each with its files.
-    fn change_groups(&self) -> Vec<(Group, &'static str, Vec<StatusEntry>)> {
+    /// The groups of the Changes view, each with its files. The files of a nested repository
+    /// carry its folder in front ("app/src/x.rs"), so a path names one file in the whole list.
+    fn change_groups(&self) -> Vec<(Group, String, Vec<StatusEntry>)> {
         let Some(repo) = self.repo.as_ref() else { return vec![] };
         let mut groups = vec![
-            (Group::Conflicts, "Merge Conflicts", repo.status.iter().filter(|e| e.is_conflict()).cloned().collect()),
+            (Group::Conflicts, "Merge Conflicts".to_string(), repo.status.iter().filter(|e| e.is_conflict()).cloned().collect()),
             (
                 Group::Changes,
-                "Changes",
+                "Changes".to_string(),
                 repo.status.iter().filter(|e| !e.is_conflict() && !e.is_untracked()).cloned().collect(),
             ),
-            (Group::Unversioned, "Unversioned Files", repo.status.iter().filter(|e| e.is_untracked()).cloned().collect()),
+            (Group::Unversioned, "Unversioned Files".to_string(), repo.status.iter().filter(|e| e.is_untracked()).cloned().collect()),
         ];
+        for (i, n) in repo.nested.iter().enumerate() {
+            let at = |p: &str| format!("{}/{p}", n.path);
+            let items = n.status.iter().map(|e| StatusEntry { path: at(&e.path), old_path: e.old_path.as_deref().map(at), x: e.x, y: e.y }).collect();
+            groups.push((Group::Nested(i), n.path.clone(), items));
+        }
         if self.settings.changes_show_ignored {
             groups.push((
                 Group::Ignored,
-                "Ignored Files",
+                "Ignored Files".to_string(),
                 repo.ignored.iter().map(|p| StatusEntry { path: p.clone(), old_path: None, x: '!', y: '!' }).collect(),
             ));
         }
         groups
+    }
+
+    /// The folder in front of the paths of a group: that of a nested repository, else none.
+    fn group_base(&self, g: Group) -> String {
+        match g {
+            Group::Nested(i) => self.repo.as_ref().and_then(|r| r.nested.get(i)).map(|n| format!("{}/", n.path)).unwrap_or_default(),
+            _ => String::new(),
+        }
     }
 
     /// Eye button menu of the Changes view: group by directory, show ignored files.
@@ -642,9 +662,11 @@ impl App {
             self.changes_collapsed.clear();
             return;
         }
-        for (_, title, items) in self.change_groups() {
+        for (g, title, items) in self.change_groups() {
+            let base = self.group_base(g);
             for e in items {
                 let p = e.path.trim_end_matches('/');
+                let p = p.strip_prefix(base.as_str()).unwrap_or(p);
                 let mut acc = String::new();
                 if let Some((dir, _)) = p.rsplit_once('/') {
                     for part in dir.split('/') {
@@ -690,7 +712,7 @@ impl App {
             }
             let key = format!("g:{title}");
             let open = !self.changes_collapsed.contains(&key);
-            rows.push(Row::Group { g: *g, title, key, paths: items.iter().map(|e| e.path.clone()).collect(), open });
+            rows.push(Row::Group { g: *g, title: title.clone(), key, paths: items.iter().map(|e| e.path.clone()).collect(), open });
             if !open {
                 continue;
             }
@@ -699,7 +721,7 @@ impl App {
                     rows.push(Row::File { e: e.clone(), depth: 0, g: *g, show_dir: true });
                 }
             } else {
-                tree_rows(items, title, *g, &self.changes_collapsed, &mut rows);
+                tree_rows(items, title, &self.group_base(*g), *g, &self.changes_collapsed, &mut rows);
             }
         }
         if let Some(a) = &amended {
@@ -710,9 +732,18 @@ impl App {
             }
         }
         let mut amended_diff: Option<(usize, crate::app::OpenDiff)> = None;
-        let unchecked = repo.unchecked.clone();
+        // Whether a file is out of the commit (the files of nested repositories go in only
+        // when checked).
+        let nested_on = repo.nested_checked.clone();
+        let nested_dirs: Vec<String> = repo.nested.iter().map(|n| format!("{}/", n.path)).collect();
+        let unchecked_set = repo.unchecked.clone();
+        let off = |p: &str| if nested_dirs.iter().any(|d| p.starts_with(d.as_str())) { !nested_on.contains(p) } else { unchecked_set.contains(p) };
         let eol_only = repo.eol_only.clone();
         let submodules = repo.submodules.clone();
+        let nested = repo.nested.clone();
+        // With Amend (or an operation in progress) only this repository's commit is made.
+        let amend_on = repo.amend || repo.state.operation.is_some();
+        let mut open_nested: Option<String> = None;
         let lfs_paths = repo.lfs_paths.clone();
         let host_file = self.hosting_of_changes();
         let root = repo.path.clone();
@@ -774,7 +805,7 @@ impl App {
                 if enter {
                     diff = Some(p);
                 } else if space && entries.get(&p).is_some_and(|(_, g)| checkable(*g)) {
-                    toggle.push((p.clone(), unchecked.contains(&p)));
+                    toggle.push((p.clone(), off(&p)));
                 }
             }
         }
@@ -790,9 +821,9 @@ impl App {
                         theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 12.0, cy), vec2(12.0, 12.0)), chev, theme::TEXT_MID());
                         let mut x = r.left() + 22.0;
                         if checkable(*g) {
-                            let all_checked = paths.iter().all(|p| !unchecked.contains(p));
+                            let all_checked = paths.iter().all(|p| !off(p));
                             let cb = Rect::from_center_size(pos2(x + 8.0, cy), vec2(14.0, 14.0));
-                            let cresp = ui.interact(cb, ui.scope_id().with(("grp", *title)), Sense::click());
+                            let cresp = ui.interact(cb, ui.scope_id().with(("grp", title.as_str())), Sense::click());
                             paint_checkbox(ui, cb, all_checked);
                             if cresp.clicked() {
                                 for p in paths {
@@ -806,16 +837,51 @@ impl App {
                             Group::Ignored => theme::adapt(C_IGNORED),
                             _ => theme::TEXT(),
                         };
-                        ui.painter().text(pos2(x, cy), egui::Align2::LEFT_CENTER, tr(title), FontId::proportional(13.0), col);
-                        let tw = theme::text_width(ui, tr(title), &FontId::proportional(13.0));
+                        // A nested repository: its folder, with the icon of a repository.
+                        let nested = if let Group::Nested(i) = g { nested.get(*i) } else { None };
+                        let shown: &str = if nested.is_some() { title } else { tr(title) };
+                        if nested.is_some() {
+                            theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(x + 7.0, cy), vec2(14.0, 14.0)), Icon::Folder, theme::LINK());
+                            x += 20.0;
+                        }
+                        ui.painter().text(pos2(x, cy), egui::Align2::LEFT_CENTER, shown, FontId::proportional(13.0), col);
+                        let tw = theme::text_width(ui, shown, &FontId::proportional(13.0));
                         let n = paths.len();
-                        ui.painter().text(
+                        let g_count = ui.painter().text(
                             pos2(x + 8.0 + tw, cy),
                             egui::Align2::LEFT_CENTER,
                             format!("{n} {}", crate::i18n::plural(n, "file", "files")),
                             FontId::proportional(12.0),
                             theme::TEXT_DIM(),
                         );
+                        if let Some(nr) = nested {
+                            // Its branch in a frame, as the other repository it is.
+                            let b = nr.branch.clone().unwrap_or_else(|| tr("detached").to_string());
+                            let font = FontId::proportional(12.0);
+                            let bw = theme::text_width(ui, &b, &font);
+                            let br = Rect::from_min_size(pos2(g_count.right() + 8.0, cy - 9.0), vec2(bw + 10.0, 18.0));
+                            ui.painter().rect_filled(br, 3.0, theme::HOVER());
+                            ui.painter().text(br.center(), egui::Align2::CENTER_CENTER, &b, font, theme::TEXT_MID());
+                            if amend_on {
+                                ui.painter().text(pos2(br.right() + 8.0, cy), egui::Align2::LEFT_CENTER, tr("not part of Amend"), FontId::proportional(12.0), theme::TEXT_DIM());
+                            }
+                        }
+                        let resp = match nested {
+                            Some(nr) => resp.on_hover_text(trf("A Git repository of its own in the folder {}: the checked files are committed into it, with the same message", &[&nr.path])),
+                            None => resp,
+                        };
+                        if let Some(nr) = nested {
+                            let p = nr.path.clone();
+                            resp.context_menu(|ui| {
+                                if ui.button(tr("Open Repository")).on_hover_text(tr("Open it in a tab of its own: its log, branches and the rest")).clicked() {
+                                    open_nested = Some(p.clone());
+                                }
+                                if ui.button(tr("Copy Path")).clicked() {
+                                    ui.ctx().copy_text(p.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
                         if resp.clicked() {
                             fold = Some(key.clone());
                         }
@@ -842,7 +908,7 @@ impl App {
                         theme::paint_icon(ui.painter(), Rect::from_center_size(pos2(base + 4.0, cy), vec2(12.0, 12.0)), chev, theme::TEXT_MID());
                         let mut x = base + 14.0;
                         if checkable(*g) {
-                            let all_checked = paths.iter().all(|p| !unchecked.contains(p));
+                            let all_checked = paths.iter().all(|p| !off(p));
                             let cb = Rect::from_center_size(pos2(x + 8.0, cy), vec2(14.0, 14.0));
                             let cresp = ui.interact(cb, ui.scope_id().with(("dircb", key.as_str())), Sense::click());
                             paint_checkbox(ui, cb, all_checked);
@@ -942,7 +1008,7 @@ impl App {
                         if checkable(g) {
                             let cb = Rect::from_center_size(pos2(x + 8.0, cy), vec2(14.0, 14.0));
                             let cresp = ui.interact(cb, ui.scope_id().with(("cb", &e.path)), Sense::click());
-                            let on = !unchecked.contains(&e.path);
+                            let on = !off(&e.path);
                             let part = partial.get(&e.path).filter(|s| on && !s.excluded.is_empty());
                             if part.is_some() {
                                 paint_checkbox_partial(ui, cb);
@@ -972,7 +1038,7 @@ impl App {
                             Some(o) => format!("{dir}   (renamed from {o})"),
                             None => dir.to_string(),
                         };
-                        if let Some(s) = partial.get(&e.path).filter(|s| !unchecked.contains(&e.path) && !s.excluded.is_empty()) {
+                        if let Some(s) = partial.get(&e.path).filter(|s| !off(&e.path) && !s.excluded.is_empty()) {
                             let total = s.total.max(s.excluded.len());
                             extra = format!("{extra}   {} of {total} changes", total - s.excluded.len());
                         }
@@ -1047,6 +1113,31 @@ impl App {
                         resp.context_menu(|ui| {
                             if ui.button(tr("Show Diff")).clicked() {
                                 diff = Some(entry.path.clone());
+                            }
+                            if let Group::Nested(i) = group {
+                                // A file of another repository: what is done here in this one
+                                // is done there by opening it.
+                                let local = crate::chrome::repo_file(&root, &entry.path);
+                                if ui.add_enabled(local.is_file(), egui::Button::new(tr("Open in Default Application"))).clicked() {
+                                    open_local = Some(local.clone());
+                                }
+                                if let Some(nr) = nested.get(i) {
+                                    if ui.button(tr("Open Repository")).on_hover_text(tr("Open it in a tab of its own: its log, branches and the rest")).clicked() {
+                                        open_nested = Some(nr.path.clone());
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button(many("Include in Commit")).clicked() {
+                                    toggle.extend(paths.iter().map(|p| (p.clone(), true)));
+                                }
+                                if ui.button(many("Exclude from Commit")).clicked() {
+                                    toggle.extend(paths.iter().map(|p| (p.clone(), false)));
+                                }
+                                ui.separator();
+                                if ui.button(if n > 1 { format!("Copy Paths ({n})") } else { "Copy Path".into() }).clicked() {
+                                    ui.ctx().copy_text(paths.join("\n"));
+                                }
+                                return;
                             }
                             if let Some(m) = submodule {
                                 // A folder with a repository of its own, not a file: the file
@@ -1199,11 +1290,7 @@ impl App {
         if let Some(repo) = self.repo.as_mut() {
             for (p, on) in toggle {
                 repo.partial.remove(&p);
-                if on {
-                    repo.unchecked.remove(&p);
-                } else {
-                    repo.unchecked.insert(p);
-                }
+                repo.set_checked(&p, on);
             }
             if let Some(s) = select {
                 if !s.ends_with('/') && repo.status_selected.as_ref() != Some(&s) {
@@ -1235,6 +1322,11 @@ impl App {
         }
         if let Some(m) = sub_open {
             self.open_submodule(&m);
+        }
+        if let Some(p) = open_nested {
+            if let Some(dir) = self.repo.as_ref().map(|r| r.path.join(&p)) {
+                self.open(&dir);
+            }
         }
         if let Some(m) = sub_update {
             self.confirm_submodule_update(Some(&m));
@@ -1359,6 +1451,10 @@ impl App {
             .collect();
         let conflicts = repo.status.iter().any(|e| e.is_conflict());
         let op = repo.state.operation;
+        // The checked files of the nested repositories, committed into each with the same
+        // message; not with Amend or while an operation runs here, which concern this one only.
+        let nested_checked: Vec<(String, Vec<StatusEntry>)> = if repo.amend || op.is_some() { vec![] } else { repo.nested_commit_files() };
+        let nested_n: usize = nested_checked.iter().map(|(_, v)| v.len()).sum();
         let partial_sel = repo.partial.clone();
         let has_head = !repo.state.head_hash.is_empty();
         let ai_name = ai::harness(&self.settings.agent).map(|h| h.name);
@@ -1445,7 +1541,7 @@ impl App {
                 want_ai = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let n = checked.len();
+                let n = checked.len() + nested_n;
                 ui.label(
                     RichText::new(crate::i18n::trf("{} selected", &[&format!("{n} {}", crate::i18n::plural(n, "file", "files"))]))
                         .color(theme::TEXT_DIM())
@@ -1476,7 +1572,7 @@ impl App {
         }
         let ctrl_enter = resp.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
         let msg = repo.commit_msg.trim().to_string();
-        let can = !msg.is_empty() && !conflicts && (!checked.is_empty() || repo.amend || op.is_some());
+        let can = !msg.is_empty() && !conflicts && (!checked.is_empty() || nested_n > 0 || repo.amend || op.is_some());
         let amend = repo.amend;
         let mut go: Option<bool> = None;
         ui.add_space(6.0);
@@ -1535,14 +1631,14 @@ impl App {
                     if let Some(r) = self.repo.as_mut() {
                         r.partial.clear();
                     }
-                    let mut cmds = cmds;
+                    let mut cmds = crate::ops::commit_all(&checked, Some(cmds), op, &msg, amend, &nested_checked);
                     add_commit_flags(&mut cmds, &commit_flags(self.settings.commit_signoff, self.settings.commit_sign, &self.commit_opts));
                     let job = Job::many(if amend { "Amend commit" } else { "Commit" }, cmds).then(if push { Then::OpenPush } else { Then::ClearMessage });
                     self.run_job(job);
                     return;
                 }
             }
-            let mut cmds = crate::ops::commit_commands(&checked, op, &msg, amend);
+            let mut cmds = crate::ops::commit_all(&checked, None, op, &msg, amend, &nested_checked);
             self.settings.add_message(&msg);
             self.settings.save();
             add_commit_flags(&mut cmds, &commit_flags(self.settings.commit_signoff, self.settings.commit_sign, &self.commit_opts));

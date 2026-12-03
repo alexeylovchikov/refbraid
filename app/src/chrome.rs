@@ -113,7 +113,7 @@ impl App {
                 let changed = self
                     .repo
                     .as_ref()
-                    .map(|r| git::fingerprint(&r.path) != r.fingerprint)
+                    .map(|r| r.fingerprint_now() != r.fingerprint)
                     .unwrap_or(false);
                 if changed {
                     self.refresh_soon();
