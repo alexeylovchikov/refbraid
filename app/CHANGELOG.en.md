@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- last-commit: f9c6e706f070ac819d37d0826c5bb7754b9c9e0a -->
+<!-- last-commit: d661e5e47c25183d7c39003d84564512e9e301c4 -->
+
+## 0.8.2 — 2026-12-03
+
+### New
+- **Nested repositories in Changes**: a folder inside the project that is a Git repository of its own (e.g. one made by `cargo init`) no longer breaks the commit with "does not have a commit checked out". It is shown as a group of its own with its branch and files. The checked files are committed into it with the same message, and they start unchecked. A double-click shows a diff, and **Open Repository** opens it in a tab of its own.
+- This version also brings the changes of 0.8.1, which was not published. The macOS build is not released for now.
 
 ## 0.8.1 — 2026-12-02
 
