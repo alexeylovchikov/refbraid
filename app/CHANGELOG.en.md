@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: d661e5e47c25183d7c39003d84564512e9e301c4 -->
+<!-- last-commit: 2bc7c3e0f4a21223071ea8dc5fea66632ce9a25c -->
+
+## 0.8.3 — 2026-12-03
+
+### New
+- **Favorites** groups may now have the same name, e.g. `stage` in two different groups. The **Move to Group** menu shows them by their path (`Info Donor / stage`), and renaming a group leaves what is in it as it is. The macOS build is still not released.
 
 ## 0.8.2 — 2026-12-03
 
