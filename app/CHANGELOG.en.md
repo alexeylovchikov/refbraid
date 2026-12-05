@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: 2bc7c3e0f4a21223071ea8dc5fea66632ce9a25c -->
+<!-- last-commit: 7afeba029fb28075fe286138becf6adf0114efcc -->
+
+## 0.8.4 — 2026-12-05
+
+### Fixed
+- On Windows the RefBraid shortcuts in the Start menu and on the desktop, and the program in the list of installed apps, show the program's icon again. The macOS build is still not released.
 
 ## 0.8.3 — 2026-12-03
 
