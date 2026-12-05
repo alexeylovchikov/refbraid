@@ -108,9 +108,15 @@ fn git_dir(dir: &Path) -> PathBuf {
 
 /// The bisect the repository is in the middle of, if any.
 pub fn load(dir: &Path) -> Option<Bisect> {
-    let log = std::fs::read_to_string(git_dir(dir).join("BISECT_LOG")).ok()?;
-    let refs = git::run(dir, &["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/bisect"]);
-    let (bad, good, skipped) = sort_refs(&refs.stdout);
+    let gd = git_dir(dir);
+    load_in(dir, &gd, || git::run(dir, &["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/bisect"]).stdout)
+}
+
+/// `load` with the git folder known and the refs under `refs/bisect` ("name\0hash" lines)
+/// given by `refs`, which is asked only when a bisect is in progress.
+pub fn load_in(dir: &Path, git_dir: &Path, refs: impl FnOnce() -> String) -> Option<Bisect> {
+    let log = std::fs::read_to_string(git_dir.join("BISECT_LOG")).ok()?;
+    let (bad, good, skipped) = sort_refs(&refs());
     let mut b = Bisect { bad, good, skipped, found: found_in_log(&log), left: 0 };
     if let (Some(bad), false) = (&b.bad, b.good.is_empty()) {
         let mut args = vec!["rev-list", "--count", bad.as_str(), "--not"];

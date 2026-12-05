@@ -524,7 +524,30 @@ fn remote_urls(out: &str) -> Vec<(String, String)> {
 
 pub fn load_state(dir: &Path) -> RepoState {
     let mut st = RepoState::default();
-    let remotes = run(dir, &["remote"]);
+    // Starting a process costs much more on Windows than on Linux: the commands, which don't
+    // depend on one another, run at the same time, and those that could were made one.
+    let (remotes, urls, user, head, place, refs, worktrees) = std::thread::scope(|s| {
+        let remotes = s.spawn(|| run(dir, &["remote"]));
+        let urls = s.spawn(|| run(dir, &["remote", "-v"]));
+        let user = s.spawn(|| run(dir, &["config", "user.name"]));
+        let head = s.spawn(|| run(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
+        // The git folder, then HEAD's commit (none on a branch with no commits yet).
+        let place = s.spawn(|| run(dir, &["rev-parse", "--git-dir", "--verify", "--quiet", "HEAD"]));
+        let trees = s.spawn(|| worktrees(dir));
+        let refs = run(
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(*objectname)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+                "refs/bisect",
+            ],
+        );
+        let join = |h: std::thread::ScopedJoinHandle<'_, GitOutput>| h.join().unwrap_or_else(|_| GitOutput { ok: false, stdout: String::new(), stderr: String::new() });
+        (join(remotes), join(urls), join(user), join(head), join(place), refs, trees.join().unwrap_or_default())
+    });
     st.remotes = remotes
         .stdout
         .lines()
@@ -532,30 +555,23 @@ pub fn load_state(dir: &Path) -> RepoState {
         .filter(|s| !s.is_empty())
         .collect();
     if !st.remotes.is_empty() {
-        st.remote_urls = remote_urls(&run(dir, &["remote", "-v"]).stdout);
+        st.remote_urls = remote_urls(&urls.stdout);
     }
-    st.user_name = run(dir, &["config", "user.name"]).stdout.trim().to_string();
-
-    let head = run(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    st.user_name = user.stdout.trim().to_string();
     if head.ok {
         st.head_branch = Some(head.stdout.trim().to_string());
     }
-    st.head_hash = run(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .stdout
-        .trim()
-        .to_string();
+    let mut place = place.stdout.lines();
+    let git_dir = git_dir_of(dir, place.next().unwrap_or("").trim());
+    st.head_hash = place.next().unwrap_or("").trim().to_string();
 
-    let refs = run(
-        dir,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(*objectname)",
-            "refs/heads",
-            "refs/remotes",
-            "refs/tags",
-        ],
-    );
+    let mut bisect_refs = String::new();
     for line in refs.stdout.lines() {
+        if line.starts_with("refs/bisect/") {
+            let mut f = line.split('\0');
+            bisect_refs.push_str(&format!("{}\0{}\n", f.next().unwrap_or(""), f.next().unwrap_or("")));
+            continue;
+        }
         let f: Vec<&str> = line.split('\0').collect();
         if f.len() < 6 {
             continue;
@@ -639,7 +655,7 @@ pub fn load_state(dir: &Path) -> RepoState {
             },
         );
     }
-    st.bisect = crate::bisect::load(dir);
+    st.bisect = crate::bisect::load_in(dir, &git_dir, || bisect_refs);
     if let Some(b) = &st.bisect {
         let marked = b.found.iter().chain(b.bad.iter()).chain(b.good.iter()).chain(b.skipped.iter());
         for hash in marked {
@@ -661,19 +677,23 @@ pub fn load_state(dir: &Path) -> RepoState {
     }
     st.labels = labels;
 
-    st.operation = operation(dir);
-    st.worktrees = worktrees(dir);
+    st.operation = operation_in(&git_dir);
+    st.worktrees = worktrees;
     st
 }
 
 /// The merge, rebase, cherry-pick or revert the repository is in the middle of.
 pub fn operation(dir: &Path) -> Option<Operation> {
-    let git_dir = run(dir, &["rev-parse", "--git-dir"]).stdout.trim().to_string();
-    let git_dir = if Path::new(&git_dir).is_absolute() {
-        PathBuf::from(git_dir)
-    } else {
-        dir.join(git_dir)
-    };
+    operation_in(&git_dir_of(dir, run(dir, &["rev-parse", "--git-dir"]).stdout.trim()))
+}
+
+/// The git folder as `git rev-parse --git-dir` run in `dir` wrote it, made absolute.
+fn git_dir_of(dir: &Path, written: &str) -> PathBuf {
+    if Path::new(written).is_absolute() { PathBuf::from(written) } else { dir.join(written) }
+}
+
+/// `operation` with the git folder known.
+fn operation_in(git_dir: &Path) -> Option<Operation> {
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
         Some(Operation::Rebase)
     } else if git_dir.join("MERGE_HEAD").exists() {

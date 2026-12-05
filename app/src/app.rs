@@ -2326,17 +2326,30 @@ impl App {
     /// milliseconds (u64::MAX = until it is read): looking through a very big working folder
     /// takes git a while, and the window must not stand still for it.
     fn load_everything(repo: &mut Repo, wait: u64) {
-        repo.state = git::load_state(&repo.path);
+        // The changed files and the stashes are read while the branches are: the log needs
+        // the branches, the other two need nothing.
+        let status = Self::start_status(repo.path.clone());
+        let path = repo.path.clone();
+        let (state, stashes) = std::thread::scope(|s| {
+            let stashes = s.spawn(|| git::stashes(&path));
+            (git::load_state(&path), stashes.join().unwrap_or_default())
+        });
+        repo.state = state;
+        repo.stashes = stashes;
         Self::reload_log(repo);
-        Self::reload_status(repo, wait);
-        repo.stashes = git::stashes(&repo.path);
+        Self::take_status(repo, status, wait);
         repo.fingerprint = repo.fingerprint_now();
     }
 
     /// Read the changed files on another thread; when they don't arrive within `wait`
     /// milliseconds the old list stays until `take_pending_status` gets the new one.
     pub fn reload_status(repo: &mut Repo, wait: u64) {
-        let path = repo.path.clone();
+        let rx = Self::start_status(repo.path.clone());
+        Self::take_status(repo, rx, wait);
+    }
+
+    /// Start reading the changed files of `path` on another thread.
+    fn start_status(path: PathBuf) -> Receiver<StatusData> {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let ignored = if git::SHOW_IGNORED.load(std::sync::atomic::Ordering::Relaxed) { git::ignored(&path) } else { vec![] };
@@ -2352,6 +2365,11 @@ impl App {
                 ctx.request_repaint();
             }
         });
+        rx
+    }
+
+    /// Wait at most `wait` milliseconds for the changed files `start_status` reads.
+    fn take_status(repo: &mut Repo, rx: Receiver<StatusData>, wait: u64) {
         match recv_within(&rx, wait) {
             Some(d) => {
                 repo.status_pending = None;
