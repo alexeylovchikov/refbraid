@@ -12,8 +12,10 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of RefBraid is already installed."/>
     <Media Id="1" Cabinet="app.cab" EmbedCab="yes"/>
 
-    <Icon Id="AppIcon" SourceFile="refbraid.ico"/>
-    <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
+    <!-- Windows Installer saves the icon under its Id as the file name, and a shortcut points to
+         that file; Explorer recognises it as an icon only by the .ico ending. -->
+    <Icon Id="AppIcon.ico" SourceFile="refbraid.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
     <!-- An update removes the old version before it installs the new one (wixl puts
          RemoveExistingProducts right after InstallValidate). Which files to copy is decided
@@ -27,7 +29,7 @@
         <Directory Id="INSTALLDIR" Name="RefBraid">
           <Component Id="MainExe" Guid="834D3E4C-C977-40C9-BD2A-385214879278" Win64="yes">
             <File Id="RefBraidExe" Name="refbraid.exe" Source="$(var.EXE)" KeyPath="yes">
-              <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RefBraid" WorkingDirectory="INSTALLDIR" Icon="AppIcon" Advertise="yes"/>
+              <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RefBraid" WorkingDirectory="INSTALLDIR" Icon="AppIcon.ico" Advertise="yes"/>
             </File>
           </Component>
           <Component Id="Licences" Guid="80C1C06D-4FD5-40F4-8FF1-96E0A13C41A9" Win64="yes">
@@ -45,7 +47,7 @@
           </Component>
           <Component Id="DesktopLink" Guid="192953F3-1FC6-46F2-A195-C8A8C038C2A4" Win64="yes">
             <RegistryValue Root="HKLM" Key="Software\RefBraid" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes"/>
-            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="RefBraid" Target="[INSTALLDIR]refbraid.exe" WorkingDirectory="INSTALLDIR" Icon="AppIcon"/>
+            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="RefBraid" Target="[INSTALLDIR]refbraid.exe" WorkingDirectory="INSTALLDIR" Icon="AppIcon.ico"/>
           </Component>
         </Directory>
       </Directory>
