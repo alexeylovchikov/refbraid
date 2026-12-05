@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: 7afeba029fb28075fe286138becf6adf0114efcc -->
+<!-- last-commit: ec2e3d80918f2f87875b12f86cd42c0a5f03d3a5 -->
+
+## 0.8.5 — 2026-12-05
+
+### Fixed
+- Switching between repository tabs and refreshing a repository are faster, especially on Windows: the git commands that read the branches and the state of the repository now run at the same time, and some of them were joined into one.
 
 ## 0.8.4 — 2026-12-05
 
