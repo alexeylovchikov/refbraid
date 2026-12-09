@@ -1366,6 +1366,15 @@ impl App {
                     }
                 }
             });
+            if d == Dock::Favorites {
+                let mut hide = !self.settings.fav_stay_open;
+                if ui.checkbox(&mut hide, tr("Hide After Choosing")).on_hover_text(tr("Hide the panel as soon as a repository is chosen in it")).changed() {
+                    self.settings.fav_stay_open = !hide;
+                    if self.screenshot.is_none() {
+                        self.settings.save();
+                    }
+                }
+            }
         });
     }
 

@@ -38,6 +38,9 @@ pub struct FavInfo {
     pub update: Option<Result<usize, String>>,
 }
 
+/// How long a click on a row waits for a second click before Hide After Choosing hides the panel.
+const DOUBLE_CLICK_WAIT: f64 = 0.35;
+
 pub struct FavState {
     info: HashMap<PathBuf, FavInfo>,
     tx: Sender<(PathBuf, FavInfo)>,
@@ -50,12 +53,15 @@ pub struct FavState {
     /// brought, repositories left alone.
     updating: bool,
     updated: (usize, usize, usize),
+    /// When to hide the panel after a click chose a repository: a moment later, so that a
+    /// double-click still reaches the row (Hide After Choosing).
+    hide_at: Option<f64>,
 }
 
 impl Default for FavState {
     fn default() -> Self {
         let (tx, rx) = channel();
-        FavState { info: HashMap::new(), tx, rx, loading: HashSet::new(), loaded_at: None, fetching: false, updating: false, updated: (0, 0, 0) }
+        FavState { info: HashMap::new(), tx, rx, loading: HashSet::new(), loaded_at: None, fetching: false, updating: false, updated: (0, 0, 0), hide_at: None }
     }
 }
 
@@ -463,6 +469,15 @@ impl App {
     }
 
     pub fn favorites_panel(&mut self, ui: &mut Ui) {
+        if let Some(at) = self.fav.hide_at {
+            let now = ui.input(|i| i.time);
+            if now >= at {
+                self.fav.hide_at = None;
+                self.show_favorites = false;
+                return;
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+        }
         let current = self.repo.as_ref().map(|r| r.path.clone());
         let mut act: Option<Action> = None;
         egui::Panel::top("fav_header")
@@ -782,6 +797,19 @@ impl App {
         self.fav_action(act);
     }
 
+    /// Hide After Choosing: hide the panel `wait` seconds after a repository was chosen in it.
+    fn hide_favorites_after_choice(&mut self, wait: f64) {
+        if self.settings.fav_stay_open {
+            return;
+        }
+        if wait <= 0.0 {
+            self.fav.hide_at = None;
+            self.show_favorites = false;
+        } else {
+            self.fav.hide_at = Some(self.ctx.input(|i| i.time) + wait);
+        }
+    }
+
     fn fav_action(&mut self, act: Option<Action>) {
         let Some(act) = act else { return };
         match act {
@@ -789,10 +817,12 @@ impl App {
                 self.open(&p);
                 self.keep_repo_tab(&p);
                 self.refresh_favorite(&p);
+                self.hide_favorites_after_choice(0.0);
             }
             Action::Preview(p) => {
                 self.open_preview(&p);
                 self.refresh_favorite(&p);
+                self.hide_favorites_after_choice(DOUBLE_CLICK_WAIT);
             }
             Action::Keep(p) => {
                 // The first click of the double-click has opened it already.
@@ -800,6 +830,7 @@ impl App {
                     self.open_preview(&p);
                 }
                 self.keep_repo_tab(&p);
+                self.hide_favorites_after_choice(0.0);
             }
             Action::Reveal(p) => crate::chrome::open_in_file_manager(&p),
             Action::Pull(p) => {
@@ -1032,6 +1063,30 @@ mod tests {
         std::fs::write(busy.dir.join(".git/MERGE_HEAD"), format!("{top}\n")).unwrap();
         assert_eq!(pull_quietly(&busy.dir), Err("a merge, a rebase or a bisect is in progress".into()));
         let _ = main;
+    }
+
+    #[test]
+    fn hides_after_a_repository_is_chosen() {
+        use crate::testrepo::TestRepo;
+        let (a, b) = (TestRepo::new("favhide-a"), TestRepo::new("favhide-b"));
+        a.commit_file("a.txt", "a\n", "A");
+        b.commit_file("b.txt", "b\n", "B");
+        let mut app = a.app();
+        // On by default: Open hides the panel at once.
+        app.show_favorites = true;
+        app.fav_action(Some(Action::Open(b.dir.clone())));
+        assert!(!app.show_favorites);
+        // A single click waits for a possible second one first.
+        app.show_favorites = true;
+        app.fav_action(Some(Action::Preview(a.dir.clone())));
+        assert!(app.show_favorites && app.fav.hide_at.is_some());
+        app.fav_action(Some(Action::Keep(a.dir.clone())));
+        assert!(!app.show_favorites && app.fav.hide_at.is_none());
+        // Switched off: it stays.
+        app.settings.fav_stay_open = true;
+        app.show_favorites = true;
+        app.fav_action(Some(Action::Open(b.dir.clone())));
+        assert!(app.show_favorites);
     }
 
     #[test]

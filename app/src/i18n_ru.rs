@@ -1212,6 +1212,8 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("View Mode", "Режим отображения"),
     ("Dock Pinned", "Закреплённая панель"),
     ("Dock Unpinned", "Незакреплённая панель"),
+    ("Hide After Choosing", "Автоскрытие после выбора"),
+    ("Hide the panel as soon as a repository is chosen in it", "Скрывать панель сразу после выбора в ней репозитория"),
     ("Stay open until it is closed", "Остаётся открытой, пока её не закроют"),
     ("Hide as soon as something outside the panel is clicked", "Скрывается, как только щёлкнули за пределами панели"),
     ("Undock", "Открепить"),

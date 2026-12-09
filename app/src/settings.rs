@@ -205,6 +205,9 @@ pub struct Settings {
     pub dock_unpinned: std::collections::BTreeSet<String>,
     /// The docks set to Undock: drawn over the log instead of beside it, hidden like unpinned ones.
     pub dock_undocked: std::collections::BTreeSet<String>,
+    /// Favorites stays open after a repository is chosen in it (View Mode menu: Hide After
+    /// Choosing unchecked); by default it hides.
+    pub fav_stay_open: bool,
     /// External diff / merge tools (Settings → Tools → Diff & Merge Tools).
     pub ext_enabled: bool,
     pub ext_tools: Vec<ExtTool>,
@@ -418,6 +421,8 @@ impl Settings {
                 s.dock_unpinned = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
             } else if let Some(v) = line.strip_prefix("undocked=") {
                 s.dock_undocked = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+            } else if line == "favstayopen=1" {
+                s.fav_stay_open = true;
             } else if line == "titlebar=builtin" {
                 s.builtin_title_bar = true;
             } else if line == "titlebar=system" {
@@ -611,6 +616,9 @@ impl Settings {
         out.push_str(if self.builtin_title_bar { "titlebar=builtin\n" } else { "titlebar=system\n" });
         if !self.dock_unpinned.is_empty() {
             out.push_str(&format!("unpinned={}\n", self.dock_unpinned.iter().cloned().collect::<Vec<_>>().join(",")));
+        }
+        if self.fav_stay_open {
+            out.push_str("favstayopen=1\n");
         }
         if !self.dock_undocked.is_empty() {
             out.push_str(&format!("undocked={}\n", self.dock_undocked.iter().cloned().collect::<Vec<_>>().join(",")));
