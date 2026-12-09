@@ -1048,7 +1048,8 @@ mod tests {
             r
         };
         let (fav, diverged) = (clone("favpull-fav"), clone("favpull-div"));
-        diverged.git(&["config", "--unset", "pull.rebase"]);
+        // Fast-forward only, whatever the global settings say: the pull of diverged branches fails.
+        diverged.git(&["config", "pull.ff", "only"]);
         diverged.commit_file("own.txt", "x\n", "Own");
         server.commit_file("a.txt", "one\ntwo\n", "Second");
         let open = TestRepo::new("favpull-open");
