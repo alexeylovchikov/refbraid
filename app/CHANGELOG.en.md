@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: 6fd475044aa22f5402d355fddc64a39cbb143b8e -->
+<!-- last-commit: dd07f6d9401ab8b34633c7d5fcd873c7fcc27949 -->
+
+## 0.9.2 — 2026-12-09
+
+### New
+- The sample repository and the merge conflict example are now together in the new Help → **Examples** submenu: **Sample Repository** opens a small repository with branches, tags and history, and **Merge Conflicts** opens a repository stopped by merge conflicts of every kind. **Open Sample Repository** is gone from the File menu, and the link to the sample is gone from the welcome screen.
 
 ## 0.9.1 — 2026-12-09
 
