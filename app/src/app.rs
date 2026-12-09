@@ -1939,7 +1939,7 @@ impl App {
         app
     }
 
-    /// Help → Open Merge Conflict Example: a fresh sample repository in the middle of a merge;
+    /// Help → Examples → Merge Conflicts: a fresh sample repository in the middle of a merge;
     /// the Conflicts window opens on it.
     pub fn open_conflict_example(&mut self) {
         match crate::demo::conflict_example() {

@@ -297,11 +297,6 @@ impl App {
                         None => {}
                     }
                 });
-                if ui.button(tr("Open Sample Repository")).clicked() {
-                    if let Some(d) = crate::demo::ensure_demo() {
-                        self.open(&d);
-                    }
-                }
                 if ui.button(self.menu_line("settings")).clicked() {
                     self.show_settings = true;
                 }
@@ -369,9 +364,19 @@ impl App {
                 }
                 self.update_menu_item(ui);
                 ui.separator();
-                if ui.button(tr("Open Merge Conflict Example")).on_hover_text(tr("A sample repository stopped by merge conflicts of every kind, to try resolving them")).clicked() {
-                    self.open_conflict_example();
-                }
+                ui.menu_button(tr("Examples"), |ui| {
+                    ui.set_min_width(170.0);
+                    if ui.button(tr("Sample Repository")).on_hover_text(tr("A small repository with branches, tags and history, to try things out")).clicked() {
+                        if let Some(d) = crate::demo::ensure_demo() {
+                            self.open(&d);
+                        }
+                        ui.close();
+                    }
+                    if ui.button(tr("Merge Conflicts")).on_hover_text(tr("A sample repository stopped by merge conflicts of every kind, to try resolving them")).clicked() {
+                        self.open_conflict_example();
+                        ui.close();
+                    }
+                });
                 if ui.button(tr("About")).clicked() {
                     self.open_about();
                 }
@@ -875,12 +880,6 @@ impl App {
                     self.open(&p);
                 }
             });
-            ui.add_space(6.0);
-            if ui.link(tr("Open a sample repository to try things out")).clicked() {
-                if let Some(d) = crate::demo::ensure_demo() {
-                    self.open(&d);
-                }
-            }
             if crate::integrate::SUPPORTED && !crate::integrate::installed() {
                 ui.add_space(4.0);
                 if ui
