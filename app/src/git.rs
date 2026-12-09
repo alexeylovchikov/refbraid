@@ -120,6 +120,13 @@ pub fn command(dir: &Path, args: &[&str]) -> Command {
             .env("GIT_ASKPASS", &exe)
             .env("SSH_ASKPASS", &exe)
             .env("SSH_ASKPASS_REQUIRE", "prefer");
+        // ssh runs SSH_ASKPASS only when DISPLAY or WAYLAND_DISPLAY is set, "prefer" or not.
+        // Windows and macOS have neither, and without them ssh could not ask for a key's
+        // passphrase at all (there is no console to ask in).
+        let empty = |v: &str| std::env::var_os(v).is_none_or(|x| x.is_empty());
+        if empty("DISPLAY") && empty("WAYLAND_DISPLAY") {
+            c.env("DISPLAY", ":0");
+        }
     }
     c
 }
