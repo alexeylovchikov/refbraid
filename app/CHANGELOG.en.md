@@ -1,6 +1,17 @@
 # Changelog
 
-<!-- last-commit: ec2e3d80918f2f87875b12f86cd42c0a5f03d3a5 -->
+<!-- last-commit: fcdb340682a4bd8dd1dddb1bf7ba1cd00e7f1d74 -->
+
+## 0.9.0 — 2026-12-09
+
+### New
+- **Pull from Favorites**: a repository's menu in the **Favorites** panel has **Pull**, which brings the new commits of the branch it follows into the current branch without opening the repository. It is not available when no branch is checked out or the branch follows no branch of a server.
+- **Files** is now a tab of the Commit panel, beside **Changes** and **Stash**, instead of a panel of its own; the Files button of the stripe opens the panel on this tab, and the tab's title shows how many files git tracks.
+- A file's menu in the **Files** tab has **Rename…** (a new name in the same folder, `git mv`), **Delete…** (from the disk and from Git, `git rm`, after a question; the deletion is listed in Changes until it is committed, and Rollback brings the file back) and **Open in File Manager**, which shows the folder with the file selected. A file with changes not saved in the editor is not renamed or deleted; one with changes not committed is not deleted.
+- **SSH key passphrases**: in Settings → Credentials a new SSH key can be given a passphrase (at least 5 characters, typed twice), and the **Passphrase…** button of an existing key sets, changes or removes its passphrase.
+
+### Fixed
+- On Windows and macOS Git can now ask for the passphrase of an SSH key: before, the window asking for it never appeared and the connection failed.
 
 ## 0.8.5 — 2026-12-05
 
