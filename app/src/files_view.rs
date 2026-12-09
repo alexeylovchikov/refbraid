@@ -65,6 +65,10 @@ enum Act {
     Open(usize),
     Annotate(String),
     History(String),
+    /// Show the file (or folder) in the system's file manager.
+    Reveal(String),
+    Rename(String),
+    Delete(String),
 }
 
 /// What a file being edited asks before its changes are lost, and what follows the answer.
@@ -127,8 +131,23 @@ pub fn reading_diff(lines: &[String]) -> crate::git::DiffText {
 }
 
 impl App {
+    /// Whether the Files tab of the Commit panel is on screen.
+    pub fn files_shown(&self) -> bool {
+        self.show_commit && self.commit_tab == crate::app::CommitTab::Files
+    }
+
+    /// The Files button of the stripe: open the Commit panel on its Files tab, or close it.
     pub fn toggle_files(&mut self) {
-        self.show_files = !self.show_files;
+        if self.files_shown() {
+            self.show_commit = false;
+        } else {
+            self.show_files_tab();
+        }
+    }
+
+    pub fn show_files_tab(&mut self) {
+        self.show_commit = true;
+        self.commit_tab = crate::app::CommitTab::Files;
     }
 
     /// Every frame: read the list of files when the panel is shown and has none for the
@@ -147,7 +166,7 @@ impl App {
                 }
             }
         }
-        if !self.show_files || self.files.wait.is_some() || (self.files.loaded && !self.files.stale) {
+        if !self.files_shown() || self.files.wait.is_some() || (self.files.loaded && !self.files.stale) {
             return;
         }
         self.files.stale = false;
@@ -672,33 +691,24 @@ impl App {
         if t.how == OpenDiff::DoubleClick { format!("<{}>", file_name(&t.path)) } else { file_name(&t.path).to_string() }
     }
 
-    /// The Files panel: the header, the filter and the tree.
+    /// How many files git tracks, once the list is read (for the Files tab's title).
+    pub fn files_count(&self) -> Option<usize> {
+        self.files.loaded.then(|| self.files.list.len())
+    }
+
+    /// The buttons of the Files tab in the header of the Commit panel (right to left).
+    pub fn files_header_tools(&mut self, ui: &mut Ui) {
+        if theme::icon_button_sized(ui, Icon::Refresh, tr("Read the list of files again"), 22.0, false, self.files.wait.is_none()).clicked() {
+            self.files.stale = true;
+        }
+        if theme::icon_button_sized(ui, Icon::Collapse, tr("Close all folders"), 22.0, false, !self.files.open.is_empty()).clicked() {
+            self.files.open.clear();
+            self.files.rows = None;
+        }
+    }
+
+    /// The Files tab of the Commit panel: the filter and the tree.
     pub fn files_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::top("files_header").exact_size(34.0).resizable(false).frame(egui::Frame::new().fill(theme::BG())).show(ui, |ui| {
-            let r = ui.max_rect();
-            theme::hline(ui, r.bottom() - 0.5, r.left(), r.right());
-            ui.horizontal_centered(|ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new(tr("Files")).strong().color(theme::TEXT()));
-                if self.files.loaded {
-                    ui.label(RichText::new(self.files.list.len().to_string()).color(theme::TEXT_DIM()).size(12.0));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    if theme::icon_button_sized(ui, Icon::Minus, tr("Hide"), 22.0, false, true).clicked() {
-                        self.show_files = false;
-                    }
-                    self.dock_options(ui, crate::chrome::Dock::Files);
-                    if theme::icon_button_sized(ui, Icon::Refresh, tr("Read the list of files again"), 22.0, false, self.files.wait.is_none()).clicked() {
-                        self.files.stale = true;
-                    }
-                    if theme::icon_button_sized(ui, Icon::Collapse, tr("Close all folders"), 22.0, false, !self.files.open.is_empty()).clicked() {
-                        self.files.open.clear();
-                        self.files.rows = None;
-                    }
-                });
-            });
-        });
         if self.repo.is_none() {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| ui.label(RichText::new(tr("No repository is open")).color(theme::TEXT_DIM())));
@@ -739,7 +749,16 @@ impl App {
                             if resp.clicked() {
                                 act = Some(Act::Toggle(path.clone()));
                             }
-                            resp.on_hover_text(path);
+                            resp.on_hover_text(path).context_menu(|ui| {
+                                if ui.button(tr("Open in File Manager")).clicked() {
+                                    act = Some(Act::Reveal(path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(tr("Copy Path")).clicked() {
+                                    ui.ctx().copy_text(path.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                         Row::File { depth, index } => {
                             let e = &st.list[*index];
@@ -790,6 +809,24 @@ impl App {
             }
             Some(Act::Annotate(path)) => self.open_blame(&path, None, None),
             Some(Act::History(path)) => self.open_file_history(&path, None),
+            Some(Act::Reveal(path)) => {
+                if let Some(root) = self.repo.as_ref().map(|r| r.path.clone()) {
+                    let full = root.join(&path);
+                    if full.is_dir() {
+                        crate::chrome::open_in_file_manager(&full);
+                    } else {
+                        crate::chrome::reveal_in_file_manager(&full);
+                    }
+                }
+            }
+            Some(Act::Rename(path) | Act::Delete(path)) if self.edited_unsaved(&path) => {
+                self.dialog = Some(crate::app::Dialog::Message { title: tr("Changes Not Saved").into(), text: tr("The file is open in the editor with changes that are not saved. Save or close it first.").into() });
+            }
+            Some(Act::Rename(path)) => {
+                let name = files::file_name(&path).to_string();
+                self.dialog = Some(crate::app::Dialog::RenameFile { old: path, name });
+            }
+            Some(Act::Delete(path)) => self.delete_file(&path),
             None => {}
         }
     }
@@ -1071,13 +1108,112 @@ fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selec
             ui.ctx().copy_text(path.clone());
             ui.close();
         }
+        ui.separator();
+        if ui.button(tr("Open in File Manager")).on_hover_text(tr("Show the folder the file is in, with the file selected")).clicked() {
+            *act = Some(Act::Reveal(path.clone()));
+            ui.close();
+        }
+        // A submodule is a repository of its own: it is renamed and removed otherwise.
+        let own = e.kind != Kind::Submodule;
+        if ui.add_enabled(own, egui::Button::new(tr("Rename…"))).on_hover_text(tr("Give the file another name (git mv)")).clicked() {
+            *act = Some(Act::Rename(path.clone()));
+            ui.close();
+        }
+        if ui.add_enabled(own, egui::Button::new(tr("Delete…"))).on_hover_text(tr("Delete the file from the disk and from Git (git rm)")).clicked() {
+            *act = Some(Act::Delete(path.clone()));
+            ui.close();
+        }
     });
+}
+
+/// Whether `name` can be the new name of a file in the folder of `old` (a path of the
+/// repository): a plain name, not the old one, and not one that is there already.
+pub fn rename_problem(root: &std::path::Path, old: &str, name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    if name.is_empty() || name == files::file_name(old) {
+        return Some("");
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Some("A name without folders: the file stays in its folder.");
+    }
+    let new = renamed(old, name);
+    // On a disk that ignores case "Readme.md" → "README.md" is the same file: git mv takes it.
+    if root.join(&new).symlink_metadata().is_ok() && !new.eq_ignore_ascii_case(old) {
+        return Some("A file of that name is already there.");
+    }
+    None
+}
+
+/// The path of `old` with its last part replaced by `name`.
+pub fn renamed(old: &str, name: &str) -> String {
+    match old.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{}", name.trim()),
+        None => name.trim().to_string(),
+    }
+}
+
+impl App {
+    /// Whether `path` is open in the editor with changes not saved (renaming or deleting it
+    /// would leave them nowhere to go).
+    fn edited_unsaved(&self, path: &str) -> bool {
+        self.diffs.iter().any(|d| d.edit.as_ref().is_some_and(|e| e.e.modified()) && d.source.as_ref().is_some_and(|s| s.path() == path))
+    }
+
+    /// Files → Delete…: ask, then `git rm` the file. A file with changes not committed is
+    /// refused by git, so nothing that is not in Git is lost.
+    fn delete_file(&mut self, path: &str) {
+        let changed = self.repo.as_ref().is_some_and(|r| r.status.iter().any(|e| e.path == path && !e.is_untracked()));
+        let mut text = crate::i18n::trf("Delete '{}' from the disk and from Git?", &[&path]);
+        text.push_str("\n\n");
+        text.push_str(tr("The deletion is listed in Changes until it is committed; Rollback there brings the file back."));
+        if changed {
+            text.push_str("\n\n");
+            text.push_str(tr("The file has changes that are not committed: git will refuse to delete it, so they are not lost. Commit or roll them back first."));
+        }
+        self.dialog = Some(crate::app::Dialog::Confirm {
+            title: tr("Delete File").into(),
+            text,
+            ok: tr("Delete").into(),
+            job: Some(crate::app::Job::many("Delete file", vec![vec!["rm".into(), "-q".into(), "--".into(), path.to_string()]])),
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testrepo::TestRepo;
+
+    #[test]
+    fn renames_and_deletes_a_file() {
+        let r = TestRepo::new("files-rename");
+        r.write("src/old.rs", "fn a() {}\n");
+        r.write("src/other.rs", "fn b() {}\n");
+        r.write("README.md", "# Title\n");
+        r.commit("Add files");
+        // Only a plain new name in the same folder, not one that is taken.
+        assert_eq!(rename_problem(&r.dir, "src/old.rs", "old.rs"), Some(""));
+        assert_eq!(rename_problem(&r.dir, "src/old.rs", " "), Some(""));
+        assert!(rename_problem(&r.dir, "src/old.rs", "../x.rs").is_some_and(|p| !p.is_empty()));
+        assert!(rename_problem(&r.dir, "src/old.rs", "other.rs").is_some_and(|p| !p.is_empty()));
+        assert_eq!(rename_problem(&r.dir, "src/old.rs", "new.rs"), None);
+        assert_eq!((renamed("src/old.rs", " new.rs "), renamed("README.md", "INFO.md")), ("src/new.rs".to_string(), "INFO.md".to_string()));
+        r.run(&[vec!["mv".into(), "--".into(), "src/old.rs".into(), renamed("src/old.rs", "new.rs")]]);
+        assert_eq!(r.read("src/new.rs"), "fn a() {}\n");
+        assert!(!r.dir.join("src/old.rs").exists());
+        // Delete asks first; its job removes the file, and a rollback brings it back.
+        let mut app = r.app();
+        app.delete_file("README.md");
+        let Some(crate::app::Dialog::Confirm { job: Some(job), .. }) = app.dialog.take() else { panic!("no question asked") };
+        r.run(&job.cmds);
+        assert!(!r.dir.join("README.md").exists());
+        r.git(&["restore", "--source=HEAD", "--staged", "--worktree", "--", "README.md"]);
+        assert_eq!(r.read("README.md"), "# Title\n");
+        // A file with changes not committed: git refuses and the changes stay.
+        r.write("src/other.rs", "fn b() { changed }\n");
+        assert!(!r.try_git(&["rm", "-q", "--", "src/other.rs"]));
+        assert_eq!(r.read("src/other.rs"), "fn b() { changed }\n");
+    }
 
     #[test]
     fn knows_a_file_by_its_name() {
@@ -1109,7 +1245,7 @@ mod tests {
         // Nothing is read while the panel is hidden.
         app.files_tick();
         assert!(!app.files.loaded);
-        app.show_files = true;
+        app.show_files_tab();
         app.files_tick();
         assert_eq!(app.files.list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["README.md", "src/main.rs"]);
         // A new file committed: the list is read again after the refresh that follows a job.
@@ -1169,7 +1305,7 @@ mod tests {
         r.write("c.txt", "c\n");
         r.commit("Add files");
         let mut app = r.app();
-        app.show_files = true;
+        app.show_files_tab();
         app.files_tick();
         let read_all = |app: &mut App| {
             while let Some(i) = app.file_tabs.iter().position(|t| t.content.is_none()) {
@@ -1223,7 +1359,7 @@ mod tests {
         r.write("app.yml", "name: one\r\nport: 1\r\n");
         r.commit("Add the config");
         let mut app = r.app();
-        app.show_files = true;
+        app.show_files_tab();
         app.files_tick();
         app.open_file_tab("app.yml");
         app.file_tabs[0].content = Some(files::read(&r.dir, &Entry { path: "app.yml".into(), kind: Kind::File }));

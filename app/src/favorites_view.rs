@@ -302,6 +302,9 @@ enum Action {
     AddCurrent,
     RemoveCurrent,
     Reveal(PathBuf),
+    /// Pull the current branch from the branch it follows (`git pull`), with the window that
+    /// asks for a password or passphrase when one is needed.
+    Pull(PathBuf),
 }
 
 impl App {
@@ -721,6 +724,17 @@ impl App {
                                 act = Some(Action::Reveal(fav.path.clone()));
                             }
                             ui.separator();
+                            // Only a branch that follows one of a server has something to pull.
+                            let can_pull = info.is_some_and(|i| !i.missing && i.branch.is_some() && i.upstream.is_some());
+                            let pull_tip = match info {
+                                Some(i) if i.branch.is_none() => tr("No branch is checked out"),
+                                Some(i) if i.upstream.is_none() => tr("The branch follows no branch of a server"),
+                                _ => tr("Bring the new commits of the branch it follows into the current branch (git pull)"),
+                            };
+                            if ui.add_enabled(can_pull, egui::Button::new(tr("Pull"))).on_hover_text(pull_tip).on_disabled_hover_text(pull_tip).clicked() {
+                                act = Some(Action::Pull(fav.path.clone()));
+                            }
+                            ui.separator();
                             ui.menu_button(tr("Move to Group"), |ui| {
                                 for (g, path) in &groups {
                                     if ui.add_enabled(*g != fav.group, egui::Button::new(path)).clicked() {
@@ -788,6 +802,19 @@ impl App {
                 self.keep_repo_tab(&p);
             }
             Action::Reveal(p) => crate::chrome::open_in_file_manager(&p),
+            Action::Pull(p) => {
+                let branch = self.fav.info.get(&p).and_then(|i| i.branch.clone()).unwrap_or_default();
+                let title = trf("Pull {}", &[&format!("{} ({branch})", repo_name(&p))]);
+                let job = crate::app::Job::one(&title, &["pull", "--no-edit"]);
+                if self.repo.as_ref().is_some_and(|r| crate::git::same_dir(&r.path, &p)) {
+                    // The open repository: an ordinary job, with Undo and the windows for
+                    // local changes in the way and branches that have diverged.
+                    self.run_job(job);
+                } else {
+                    // Another repository: its row is read again when the job is over.
+                    self.run_job(job.in_dir(&p));
+                }
+            }
             Action::Remove(p) => {
                 self.settings.fav_repos.retain(|r| r.path != p);
                 self.save_settings();
@@ -1005,6 +1032,43 @@ mod tests {
         std::fs::write(busy.dir.join(".git/MERGE_HEAD"), format!("{top}\n")).unwrap();
         assert_eq!(pull_quietly(&busy.dir), Err("a merge, a rebase or a bisect is in progress".into()));
         let _ = main;
+    }
+
+    #[test]
+    fn pulls_a_favourite_that_is_not_open() {
+        use crate::testrepo::{TestRepo, settle};
+        let server = TestRepo::new("favpull-server");
+        server.commit_file("a.txt", "one\n", "First");
+        let url = server.dir.display().to_string().replace('\\', "/");
+        let clone = |tag: &str| {
+            let r = TestRepo::folder(tag);
+            assert!(git::run(&r.dir, &["clone", "-q", &url, "."]).ok);
+            r.identity();
+            r.git(&["config", "pull.rebase", "false"]);
+            r
+        };
+        let (fav, diverged) = (clone("favpull-fav"), clone("favpull-div"));
+        diverged.git(&["config", "--unset", "pull.rebase"]);
+        diverged.commit_file("own.txt", "x\n", "Own");
+        server.commit_file("a.txt", "one\ntwo\n", "Second");
+        let open = TestRepo::new("favpull-open");
+        open.commit_file("o.txt", "o\n", "Open");
+        let open_head = open.head();
+        let mut app = open.app();
+        for r in [&fav, &diverged] {
+            app.settings.fav_repos.push(FavRepo { path: r.dir.clone(), group: String::new() });
+            app.fav.info.insert(r.dir.clone(), read_info(&r.dir));
+        }
+        // Pulled where it is; the open repository stays as it was.
+        app.fav_action(Some(Action::Pull(fav.dir.clone())));
+        settle(&mut app);
+        assert_eq!((fav.head(), open.head()), (server.head(), open_head.clone()));
+        // Branches that diverged: the pull fails, and no window offers to retry it in the open repository.
+        let before = diverged.head();
+        app.fav_action(Some(Action::Pull(diverged.dir.clone())));
+        settle(&mut app);
+        assert!(!matches!(app.dialog, Some(Dialog::DivergentPull { .. } | Dialog::CheckoutProblem { .. })));
+        assert_eq!((diverged.head(), open.head()), (before, open_head));
     }
 
     #[test]

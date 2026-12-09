@@ -118,13 +118,55 @@ pub fn good_key_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') && !name.starts_with('.') && !name.ends_with(".pub")
 }
 
-/// `ssh-keygen` for a new Ed25519 key without a passphrase.
-pub fn keygen_args(file: &Path, comment: &str) -> Vec<String> {
-    vec!["-q".into(), "-t".into(), "ed25519".into(), "-N".into(), String::new(), "-C".into(), comment.to_string(), "-f".into(), file.display().to_string()]
+/// `ssh-keygen` for a new Ed25519 key, protected by `passphrase` ("" for none). ssh-keygen
+/// reads a passphrase only from a terminal or its arguments, so it is given as an argument.
+pub fn keygen_args(file: &Path, comment: &str, passphrase: &str) -> Vec<String> {
+    vec!["-q".into(), "-t".into(), "ed25519".into(), "-N".into(), passphrase.to_string(), "-C".into(), comment.to_string(), "-f".into(), file.display().to_string()]
+}
+
+/// The shortest passphrase ssh-keygen takes (an empty one means none).
+pub const MIN_PASSPHRASE: usize = 5;
+
+/// What is wrong with a new passphrase and its repetition, if anything ("" for none at all is fine).
+pub fn passphrase_problem(pass: &str, again: &str) -> Option<&'static str> {
+    if !pass.is_empty() && pass.chars().count() < MIN_PASSPHRASE {
+        Some("The passphrase must have at least 5 characters.")
+    } else if pass != again {
+        Some("The passphrases do not match.")
+    } else {
+        None
+    }
+}
+
+/// `ssh-keygen -p`: give an existing key a new passphrase (`new` = "" takes it away).
+pub fn change_passphrase(file: &Path, old: &str, new: &str) -> Result<(), String> {
+    let mut c = std::process::Command::new("ssh-keygen");
+    crate::git::no_console(&mut c);
+    let out = c
+        .args(["-q", "-p", "-P", old, "-N", new, "-f"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        // Never a window of ours asking for the old passphrase: it was typed in the form.
+        .env_remove("SSH_ASKPASS")
+        .env_remove("REFBRAID_ASKPASS")
+        .output()
+        .map_err(|e| format!("Could not start ssh-keygen: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    if err.contains("incorrect passphrase") || err.contains("Bad passphrase") || err.contains("failed: incorrect") {
+        Err("The current passphrase is not right.".into())
+    } else {
+        Err(err.trim().to_string())
+    }
 }
 
 /// Make a new key in `dir` (created when missing) and give back its public half.
-pub fn generate_key(dir: &Path, name: &str, comment: &str) -> Result<SshKey, String> {
+pub fn generate_key(dir: &Path, name: &str, comment: &str, passphrase: &str) -> Result<SshKey, String> {
+    if let Some(p) = passphrase_problem(passphrase, passphrase) {
+        return Err(p.into());
+    }
     if !good_key_name(name) {
         return Err("The name may have only letters, digits, '-', '_' and '.'.".into());
     }
@@ -140,7 +182,7 @@ pub fn generate_key(dir: &Path, name: &str, comment: &str) -> Result<SshKey, Str
     }
     let mut c = std::process::Command::new("ssh-keygen");
     crate::git::no_console(&mut c);
-    let out = c.args(keygen_args(&file, comment)).stdin(std::process::Stdio::null()).output().map_err(|e| format!("Could not start ssh-keygen: {e}"))?;
+    let out = c.args(keygen_args(&file, comment, passphrase)).stdin(std::process::Stdio::null()).output().map_err(|e| format!("Could not start ssh-keygen: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -214,14 +256,28 @@ mod tests {
         assert_eq!((keys[0].kind.as_str(), keys[0].comment.as_str(), keys[0].public.as_str()), ("ssh-rsa", "me@old laptop", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC me@old laptop"));
         assert_eq!(free_key_name(&dir), "id_ed25519");
         assert!(good_key_name("id_ed25519_work") && !good_key_name("../x") && !good_key_name("") && !good_key_name("a b") && !good_key_name("key.pub") && !good_key_name(".hidden"));
-        assert_eq!(keygen_args(Path::new("/h/.ssh/id_ed25519"), "me@example.com"), ["-q", "-t", "ed25519", "-N", "", "-C", "me@example.com", "-f", "/h/.ssh/id_ed25519"]);
-        assert!(generate_key(&dir, "../outside", "x").is_err());
+        assert_eq!(keygen_args(Path::new("/h/.ssh/id_ed25519"), "me@example.com", ""), ["-q", "-t", "ed25519", "-N", "", "-C", "me@example.com", "-f", "/h/.ssh/id_ed25519"]);
+        assert_eq!(keygen_args(Path::new("/h/k"), "", "secret phrase")[4], "secret phrase");
+        assert!(generate_key(&dir, "../outside", "x", "").is_err());
+        assert!(generate_key(&dir, "short", "x", "abc").is_err());
+        assert_eq!((passphrase_problem("", ""), passphrase_problem("abcde", "abcde")), (None, None));
+        assert!(passphrase_problem("abcd", "abcd").is_some() && passphrase_problem("abcdef", "abcdeg").is_some());
         // With ssh-keygen on this machine a key is really made, and a second one gets another name.
         if std::process::Command::new("ssh-keygen").arg("-?").output().is_ok() {
-            let k = generate_key(&dir, "id_ed25519", "tester@example.com").unwrap();
+            let k = generate_key(&dir, "id_ed25519", "tester@example.com", "").unwrap();
             assert_eq!((k.kind.as_str(), k.comment.as_str()), ("ssh-ed25519", "tester@example.com"));
-            assert!(dir.join("id_ed25519").is_file() && generate_key(&dir, "id_ed25519", "again").is_err());
+            assert!(dir.join("id_ed25519").is_file() && generate_key(&dir, "id_ed25519", "again", "").is_err());
             assert_eq!((list_keys(&dir).len(), free_key_name(&dir)), (2, "id_ed25519_2".to_string()));
+            // A key with a passphrase opens only with it; the passphrase can be changed and taken away.
+            let locked = dir.join("id_locked");
+            generate_key(&dir, "id_locked", "x", "first phrase").unwrap();
+            let opens = |pass: &str| std::process::Command::new("ssh-keygen").args(["-y", "-P", pass, "-f"]).arg(&locked).stdin(std::process::Stdio::null()).env_remove("SSH_ASKPASS").output().unwrap().status.success();
+            assert!(opens("first phrase") && !opens(""));
+            assert_eq!(change_passphrase(&locked, "wrong one", "x"), Err("The current passphrase is not right.".into()));
+            change_passphrase(&locked, "first phrase", "second phrase").unwrap();
+            assert!(opens("second phrase") && !opens("first phrase"));
+            change_passphrase(&locked, "second phrase", "").unwrap();
+            assert!(opens(""));
         }
         assert_eq!(set_helper_args("store"), ["config", "--global", "credential.helper", "store"]);
         assert_eq!(set_helper_args(""), ["config", "--global", "--unset-all", "credential.helper"]);

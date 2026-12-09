@@ -105,6 +105,12 @@ pub struct CredState {
     pub keys: Vec<crate::credentials::SshKey>,
     pub new_name: String,
     pub new_comment: String,
+    /// The passphrase of the new key and its repetition ("" for none).
+    pub new_pass: String,
+    pub new_pass2: String,
+    /// The key whose passphrase is being changed, with the current passphrase, the new one and
+    /// its repetition.
+    pub change: Option<(std::path::PathBuf, String, String, String)>,
     /// The last result: (text, it is an error).
     pub note: Option<(String, bool)>,
 }
@@ -627,6 +633,9 @@ impl App {
                 keys: ssh.as_deref().map(cr::list_keys).unwrap_or_default(),
                 new_name: ssh.as_deref().map(cr::free_key_name).unwrap_or_default(),
                 new_comment: email,
+                new_pass: String::new(),
+                new_pass2: String::new(),
+                change: None,
                 note: None,
             });
         }
@@ -675,8 +684,53 @@ impl App {
                     ui.ctx().copy_text(k.public.clone());
                     st.note = Some((crate::i18n::trf("The public key {} is copied: paste it into your account on the server.", &[&k.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]), false));
                 }
+                // The private half is the file of the same name without ".pub".
+                let private = k.file.with_extension("");
+                if ui.add_enabled(private.is_file(), egui::Button::new(tr("Passphrase…"))).on_hover_text(tr("Set, change or remove the passphrase of this key (ssh-keygen -p)")).clicked() {
+                    st.change = Some((private, String::new(), String::new(), String::new()));
+                }
                 ui.label(RichText::new(&k.comment).color(theme::TEXT_DIM()).size(12.0));
             });
+        }
+        let mut close_change = false;
+        if let Some((file, old, new, again)) = st.change.as_mut() {
+            ui.add_space(8.0);
+            let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            ui.label(RichText::new(crate::i18n::trf("Passphrase of {}", &[&name])).color(theme::TEXT()));
+            egui::Grid::new("ssh_change_pass").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label(tr("Current:"));
+                theme::edit_menu(ui.add(egui::TextEdit::singleline(old).password(true).hint_text(tr("empty if it has none")).desired_width(220.0)));
+                ui.end_row();
+                ui.label(tr("New:"));
+                theme::edit_menu(ui.add(egui::TextEdit::singleline(new).password(true).hint_text(tr("empty to remove it")).desired_width(220.0)));
+                ui.end_row();
+                ui.label(tr("Repeat:"));
+                theme::edit_menu(ui.add(egui::TextEdit::singleline(again).password(true).desired_width(220.0)));
+                ui.end_row();
+            });
+            let problem = cr::passphrase_problem(new, again);
+            if let Some(p) = problem.filter(|_| !again.is_empty() || new.chars().count() >= cr::MIN_PASSPHRASE) {
+                ui.label(RichText::new(tr(p)).color(theme::RED()).size(12.0));
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(problem.is_none(), egui::Button::new(tr("Change Passphrase"))).clicked() {
+                    match cr::change_passphrase(file, old, new) {
+                        Ok(()) => {
+                            let done = if new.is_empty() { "The passphrase of {} is removed." } else { "The passphrase of {} is changed. Git asks for it when the key is used." };
+                            st.note = Some((crate::i18n::trf(done, &[&name]), false));
+                            close_change = true;
+                        }
+                        Err(e) => st.note = Some((tr(&e).to_string(), true)),
+                    }
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    close_change = true;
+                }
+            });
+        }
+        if close_change {
+            // Typed passphrases are not kept a moment longer than needed.
+            st.change = None;
         }
         ui.add_space(10.0);
         ui.label(RichText::new(tr("New key")).color(theme::TEXT()));
@@ -685,20 +739,33 @@ impl App {
             theme::edit_menu(ui.add(egui::TextEdit::singleline(&mut st.new_name).desired_width(160.0)));
             ui.label(tr("Comment:"));
             theme::edit_menu(ui.add(egui::TextEdit::singleline(&mut st.new_comment).hint_text("you@example.com").desired_width(200.0)));
-            let ok = cr::good_key_name(st.new_name.trim()) && ssh.is_some();
-            if ui.add_enabled(ok, egui::Button::new(tr("Generate"))).on_hover_text(tr("Makes an Ed25519 key without a passphrase in your .ssh folder (ssh-keygen)")).clicked() {
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Passphrase:"));
+            theme::edit_menu(ui.add(egui::TextEdit::singleline(&mut st.new_pass).password(true).hint_text(tr("optional")).desired_width(160.0)))
+                .on_hover_text(tr("Protects the private key: without it the key file alone lets no one in. Git asks for it when the key is used."));
+            ui.label(tr("Repeat:"));
+            theme::edit_menu(ui.add(egui::TextEdit::singleline(&mut st.new_pass2).password(true).desired_width(160.0)));
+            let problem = cr::passphrase_problem(&st.new_pass, &st.new_pass2);
+            let ok = cr::good_key_name(st.new_name.trim()) && ssh.is_some() && problem.is_none();
+            if ui.add_enabled(ok, egui::Button::new(tr("Generate"))).on_hover_text(tr("Makes an Ed25519 key in your .ssh folder (ssh-keygen), with the passphrase if one is typed")).clicked() {
                 if let Some(d) = &ssh {
-                    match cr::generate_key(d, st.new_name.trim(), st.new_comment.trim()) {
+                    match cr::generate_key(d, st.new_name.trim(), st.new_comment.trim(), &st.new_pass) {
                         Ok(k) => {
                             ui.ctx().copy_text(k.public.clone());
                             st.note = Some((tr("The key is made and its public half is copied: paste it into your account on the server.").to_string(), false));
+                            st.new_pass.clear();
+                            st.new_pass2.clear();
                             reload = true;
                         }
-                        Err(e) => st.note = Some((e, true)),
+                        Err(e) => st.note = Some((tr(&e).to_string(), true)),
                     }
                 }
             }
         });
+        if let Some(p) = cr::passphrase_problem(&st.new_pass, &st.new_pass2).filter(|_| !st.new_pass2.is_empty() || st.new_pass.chars().count() >= cr::MIN_PASSPHRASE) {
+            ui.label(RichText::new(tr(p)).color(theme::RED()).size(12.0));
+        }
         if let Some(d) = &ssh {
             ui.label(RichText::new(d.display().to_string()).color(theme::TEXT_DIM()).size(12.0));
         }

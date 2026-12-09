@@ -494,6 +494,8 @@ pub struct JobDone {
     pub snaps: Option<(crate::undo::Snapshot, crate::undo::Snapshot)>,
     pub log: Vec<(String, String, bool)>,
     pub then: Then,
+    /// Where it ran when not in the open repository (`Job::in_dir`).
+    pub dir: Option<PathBuf>,
 }
 
 /// What is read together with the changed files, on another thread.
@@ -800,6 +802,8 @@ pub enum Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommitTab {
+    /// The tree of the tracked files (`files_view.rs`).
+    Files,
     Changes,
     Stash,
 }
@@ -815,6 +819,8 @@ pub enum ResetMode {
 pub enum Dialog {
     NewBranch { from: String, prefix: String, name: String, checkout: bool },
     RenameBranch { old: String, new: String },
+    /// Files → Rename…: the file's path in the repository and the new name (in the same folder).
+    RenameFile { old: String, name: String },
     NewTag { rev: String, name: String, message: String },
     DeleteBranch { name: String, remote: bool, force: bool },
     Reset { hash: String, subject: String, mode: ResetMode },
@@ -953,8 +959,7 @@ pub struct App {
     pub show_commit: bool,
     /// The Favorites panel (favourite repositories) at the left.
     pub show_favorites: bool,
-    /// The Files panel (the tree of the tracked files) at the left, and what it holds.
-    pub show_files: bool,
+    /// What the Files tab of the Commit panel (the tree of the tracked files) holds.
     /// Unpinned docks: where a press outside them began (they hide when it is let go), the
     /// docks and the tab on screen the frame before (a dock opened or a tab brought to the
     /// front takes the focus from them).
@@ -1128,7 +1133,6 @@ impl App {
             diffs: vec![],
             show_commit: false,
             show_favorites: false,
-            show_files: false,
             dock_press: None,
             docks_before: vec![],
             tab_before: None,
@@ -1677,7 +1681,7 @@ impl App {
                 }
                 if view.contains("srctree") {
                     // The Files panel with a folder open; with `srcpage` a file open for reading too.
-                    app.show_files = true;
+                    app.show_files_tab();
                     app.files_tick();
                     app.files.open_for_demo("src");
                     if view.contains("srcpage") || view.contains("srcwrite") {
@@ -3020,6 +3024,7 @@ impl App {
                 cancelled: live.cancelled(),
                 log,
                 then: job.then,
+                dir: job.dir,
             });
             ctx.request_repaint();
         });
@@ -3131,8 +3136,13 @@ impl App {
                 }
                 continue;
             }
+            // A favourite pulled without opening it: its row shows what changed. The windows
+            // below would run their command in the open repository, so they are not offered.
+            if let Some(d) = done.dir.clone() {
+                self.refresh_favorite(&d);
+            }
             // Local changes stand in the way of a checkout: smart checkout, or ask what to do.
-            if !done.ok {
+            if !done.ok && done.dir.is_none() {
                 if let Some((args, mut files)) = done.log.last().and_then(|(cmd, out, _)| blocked_checkout(cmd, out)) {
                     if files.is_empty() {
                         // "cannot pull with rebase: You have unstaged changes" names no files.
@@ -4144,24 +4154,8 @@ impl App {
             let w = r.response.rect.width();
             self.remember_width(ui, w, |s| &mut s.favorites_width);
         }
-        // The files of the branch come next.
+        // The Files tab of the Commit panel reads its list when it is shown.
         self.files_tick();
-        if self.show_files && !docked(self, Dock::Files) {
-            floating.push((Dock::Files, ui.available_rect_before_wrap().left()));
-        }
-        if self.show_files && docked(self, Dock::Files) {
-            let w = if self.settings.files_width > 0.0 { self.settings.files_width } else { 280.0 };
-            let r = egui::Panel::left("files")
-                .default_size(w)
-                .min_size(200.0)
-                .max_size((ui.available_width() - 600.0).max(200.0))
-                .resizable(true)
-                .frame(egui::Frame::new().fill(theme::BG()).stroke(Stroke::new(1.0, theme::BORDER())))
-                .show(ui, |ui| self.files_panel(ui));
-            docks.push((crate::chrome::Dock::Files, r.response.rect));
-            let w = r.response.rect.width();
-            self.remember_width(ui, w, |s| &mut s.files_width);
-        }
         if self.repo.is_none() {
             let r = egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(theme::BG()))

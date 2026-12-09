@@ -446,13 +446,18 @@ impl App {
                 let r = ui.max_rect();
                 theme::hline(ui, r.bottom() - 0.5, r.left(), r.right());
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(tr("Commit")).strong().color(theme::TEXT()));
                     ui.add_space(8.0);
-                    for (t, label) in [(CommitTab::Changes, "Changes"), (CommitTab::Stash, "Stash")] {
+                    // The Files tab tells how many files git tracks.
+                    let files_count = self.files_count();
+                    for (t, label) in [(CommitTab::Files, "Files"), (CommitTab::Changes, "Changes"), (CommitTab::Stash, "Stash")] {
                         let sel = self.commit_tab == t;
+                        let mut text = egui::text::LayoutJob::default();
+                        text.append(tr(label), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: theme::TEXT(), ..Default::default() });
+                        if let Some(n) = files_count.filter(|_| t == CommitTab::Files) {
+                            text.append(&n.to_string(), 5.0, egui::TextFormat { font_id: egui::FontId::proportional(12.0), color: theme::TEXT_DIM(), valign: egui::Align::Center, ..Default::default() });
+                        }
                         let resp = ui.add(
-                            egui::Button::new(RichText::new(tr(label)).color(theme::TEXT()))
+                            egui::Button::new(text)
                                 .fill(if sel { theme::TAB_SEL() } else { Color32::TRANSPARENT })
                                 .stroke(Stroke::NONE),
                         );
@@ -466,10 +471,14 @@ impl App {
                             self.show_commit = false;
                         }
                         self.dock_options(ui, crate::chrome::Dock::Commit);
+                        if self.commit_tab == CommitTab::Files {
+                            self.files_header_tools(ui);
+                        }
                     });
                 });
             });
         match self.commit_tab {
+            CommitTab::Files => self.files_panel(ui),
             CommitTab::Changes => self.changes_tab(ui),
             CommitTab::Stash => self.stash_tab(ui),
         }

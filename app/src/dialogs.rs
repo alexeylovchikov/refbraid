@@ -183,6 +183,7 @@ impl App {
         let title = match &d {
             Dialog::NewBranch { .. } => "Create New Branch".to_string(),
             Dialog::RenameBranch { .. } => "Rename Branch".into(),
+            Dialog::RenameFile { .. } => "Rename File".into(),
             Dialog::NewTag { .. } => "Create Tag".into(),
             Dialog::DeleteBranch { .. } => "Delete Branch".into(),
             Dialog::Reset { .. } => "Git Reset".into(),
@@ -284,6 +285,25 @@ impl App {
                         let (ok, cancel) = form::ok_cancel(ui, tr("Rename"), !new.trim().is_empty() && new.trim() != old, enter);
                         if ok {
                             job = Some(Job::one("Rename branch", &["branch", "-m", old, new.trim()]));
+                        }
+                        keep &= !(ok || cancel);
+                    }
+                }
+                Dialog::RenameFile { old, name } => {
+                    let root = self.repo.as_ref().map(|r| r.path.clone()).unwrap_or_default();
+                    let problem = crate::files_view::rename_problem(&root, old, name);
+                    if body {
+                        ui.label(trf("Rename '{}' to:", &[&old]));
+                        line(ui, name, true);
+                        if let Some(p) = problem.filter(|p| !p.is_empty()) {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(tr(p)).color(theme::RED()).size(12.0));
+                        }
+                    } else {
+                        let (ok, cancel) = form::ok_cancel(ui, tr("Rename"), problem.is_none(), enter);
+                        if ok {
+                            let new = crate::files_view::renamed(old, name);
+                            job = Some(Job::many("Rename file", vec![vec!["mv".into(), "--".into(), old.clone(), new]]));
                         }
                         keep &= !(ok || cancel);
                     }

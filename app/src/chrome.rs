@@ -696,13 +696,13 @@ impl App {
                 self.toggle_favorites();
             }
             ui.add_space(4.0);
-            if theme::icon_button_sized(ui, Icon::Folder, tr("Files: the folders and files of the checked-out branch"), 26.0, self.show_files, true).clicked() {
+            // Files, Commit and Stashes open the same side panel on its Files / Changes / Stash
+            // tab; the button of the open tab is highlighted, clicking it again closes the panel.
+            if theme::icon_button_sized(ui, Icon::Folder, tr("Files: the folders and files of the checked-out branch"), 26.0, self.files_shown(), true).clicked() {
                 self.toggle_files();
             }
             // (No "Git Log" button: the log is always on screen.)
             ui.add_space(4.0);
-            // Commit and Stashes open the same side panel on its Changes / Stash tab;
-            // the button of the open tab is highlighted, clicking it again closes the panel.
             let commit_sel = self.show_commit && self.commit_tab == CommitTab::Changes;
             if theme::icon_button_sized(ui, Icon::Commit, &self.tip_with_key(tr("Commit"), "commit"), 26.0, commit_sel, true)
                 .clicked()
@@ -1017,6 +1017,67 @@ pub fn open_in_file_manager(path: &std::path::Path) {
     }
 }
 
+/// Show a file in the system file manager with the file selected: Explorer on Windows, Finder
+/// on macOS; on Linux the file manager is asked over D-Bus (FileManager1, which Nautilus,
+/// Dolphin, Nemo, Caja and Thunar answer), and the folder it is in is opened when none does.
+pub fn reveal_in_file_manager(path: &std::path::Path) {
+    let path = native_path(path);
+    std::thread::spawn(move || {
+        let quiet = |c: &mut std::process::Command| {
+            crate::git::no_console(c);
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Explorer reads "/select," and the path as one argument, the path in quotes.
+            let mut c = std::process::Command::new("explorer");
+            quiet(&mut c);
+            c.raw_arg(format!("/select,\"{}\"", path.display()));
+            let _ = c.status();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut c = std::process::Command::new("open");
+            quiet(&mut c);
+            let _ = c.arg("-R").arg(&path).status();
+            return;
+        }
+        #[allow(unreachable_code)]
+        {
+            let mut c = std::process::Command::new("dbus-send");
+            quiet(&mut c);
+            let shown = c
+                .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+                .arg(format!("array:string:{}", file_uri(&path)))
+                .arg("string:")
+                .status()
+                .is_ok_and(|s| s.success());
+            if !shown {
+                open_in_file_manager(path.parent().unwrap_or(&path));
+            }
+        }
+    });
+}
+
+/// A `file://` address of a path: bytes other than letters, digits and `/-._~` are written as %XX.
+pub fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !text.starts_with('/') {
+        out.push('/');
+    }
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) || (b == b':' && cfg!(windows)) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Minimise, maximise / restore and close, for the built-in title bar (right to left).
 fn window_buttons(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
@@ -1207,7 +1268,7 @@ mod tests {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dock {
     Favorites,
-    Files,
+    /// The Commit panel, with its Files, Changes and Stash tabs.
     Commit,
 }
 
@@ -1225,7 +1286,6 @@ impl Dock {
     pub fn key(self) -> &'static str {
         match self {
             Dock::Favorites => "favorites",
-            Dock::Files => "files",
             Dock::Commit => "commit",
         }
     }
@@ -1242,7 +1302,6 @@ impl App {
     pub fn dock_shown(&self, d: Dock) -> bool {
         match d {
             Dock::Favorites => self.show_favorites,
-            Dock::Files => self.show_files,
             Dock::Commit => self.show_commit,
         }
     }
@@ -1250,7 +1309,6 @@ impl App {
     fn hide_dock(&mut self, d: Dock) {
         match d {
             Dock::Favorites => self.show_favorites = false,
-            Dock::Files => self.show_files = false,
             Dock::Commit => self.show_commit = false,
         }
     }
@@ -1317,7 +1375,6 @@ impl App {
     pub fn undocked_dock(&mut self, ctx: &egui::Context, d: Dock, left: f32, room: egui::Rect) -> egui::Rect {
         let (saved, default, min) = match d {
             Dock::Favorites => (self.settings.favorites_width, 300.0, 220.0),
-            Dock::Files => (self.settings.files_width, 280.0, 200.0),
             Dock::Commit => (self.settings.commit_width, 390.0, 280.0),
         };
         let most = (room.right() - left - 120.0).max(min);
@@ -1336,7 +1393,6 @@ impl App {
                 inner.set_clip_rect(rect);
                 match d {
                     Dock::Favorites => self.favorites_panel(&mut inner),
-                    Dock::Files => self.files_panel(&mut inner),
                     Dock::Commit => self.commit_panel(&mut inner),
                 }
                 // The right edge widens and narrows it, like the splitter of a docked panel.
@@ -1358,7 +1414,6 @@ impl App {
         if let Some((w, done)) = width {
             let slot = match d {
                 Dock::Favorites => &mut self.settings.favorites_width,
-                Dock::Files => &mut self.settings.files_width,
                 Dock::Commit => &mut self.settings.commit_width,
             };
             *slot = w;
@@ -1430,7 +1485,12 @@ mod dock_tests {
         assert!(s.dock_unpinned.is_empty());
         s.dock_unpinned.insert(Dock::Commit.key().into());
         assert!(s.dock_undocked.is_empty());
-        assert!(s.dock_unpinned.contains("commit") && !s.dock_unpinned.contains(Dock::Files.key()));
+        assert!(s.dock_unpinned.contains("commit") && !s.dock_unpinned.contains(Dock::Favorites.key()));
+    }
+
+    #[test]
+    fn writes_file_addresses() {
+        assert_eq!(file_uri(std::path::Path::new("/home/me/My Project/файл.txt")), "file:///home/me/My%20Project/%D1%84%D0%B0%D0%B9%D0%BB.txt");
     }
 
     /// Frames of the real window with a press and a release at a point.
