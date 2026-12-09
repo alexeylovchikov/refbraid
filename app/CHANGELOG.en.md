@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: fcdb340682a4bd8dd1dddb1bf7ba1cd00e7f1d74 -->
+<!-- last-commit: 6fd475044aa22f5402d355fddc64a39cbb143b8e -->
+
+## 0.9.1 — 2026-12-09
+
+### New
+- The **Favorites** panel now hides as soon as a repository is chosen in it. To keep it open, clear the **Hide After Choosing** check box in the panel's ⋮ menu (beside **View Mode**).
 
 ## 0.9.0 — 2026-12-09
 
