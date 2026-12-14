@@ -13,6 +13,8 @@ pub enum What {
     Folder,
     /// Every file with the same extension, anywhere.
     Extension,
+    /// Every file or folder with the same name, in any folder (`__pycache__/`).
+    Name,
 }
 
 /// The ignore line for `path` (relative to the repository, '/' separators; a folder ends in '/').
@@ -34,6 +36,10 @@ pub fn pattern(path: &str, what: What) -> Option<String> {
                 return None;
             }
             Some(format!("*.{}", escape(ext)))
+        }
+        What::Name => {
+            let name = clean.rsplit('/').next().unwrap_or(clean);
+            (!name.is_empty()).then(|| format!("{}{}", escape(name), if is_dir { "/" } else { "" }))
         }
     }
 }
@@ -140,6 +146,8 @@ mod tests {
         assert_eq!(pattern("Makefile", What::Extension), None);
         assert_eq!(pattern("notes [1]*.txt", What::Path).as_deref(), Some("/notes \\[1]\\*.txt"));
         assert_eq!(pattern("#draft", What::Path).as_deref(), Some("/\\#draft"));
+        assert_eq!(pattern("app/__pycache__/", What::Name).as_deref(), Some("__pycache__/"));
+        assert_eq!(pattern("logs/debug.log", What::Name).as_deref(), Some("debug.log"));
     }
 
     #[test]

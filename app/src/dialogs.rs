@@ -164,6 +164,8 @@ impl App {
         }
         let mut keep = true;
         let mut job: Option<Job> = None;
+        // A file not in Git is renamed on the disk: git mv takes only tracked files.
+        let mut rename_plain: Option<(String, String)> = None;
         let mut group_done: Option<(Option<String>, String, String)> = None;
         let mut next: Option<Dialog> = None;
         let mut always_smart = false;
@@ -303,7 +305,11 @@ impl App {
                         let (ok, cancel) = form::ok_cancel(ui, tr("Rename"), problem.is_none(), enter);
                         if ok {
                             let new = crate::files_view::renamed(old, name);
-                            job = Some(Job::many("Rename file", vec![vec!["mv".into(), "--".into(), old.clone(), new]]));
+                            if self.file_is_tracked(old) {
+                                job = Some(Job::many("Rename file", vec![vec!["mv".into(), "--".into(), old.clone(), new]]));
+                            } else {
+                                rename_plain = Some((old.clone(), new));
+                            }
                         }
                         keep &= !(ok || cancel);
                     }
@@ -938,6 +944,9 @@ impl App {
         }
         if let Some(j) = job {
             self.run_job(j);
+        }
+        if let Some((old, new)) = rename_plain {
+            self.rename_on_disk(&old, &new);
         }
         if let Some((old, name, parent)) = group_done {
             self.save_fav_group(old.as_deref(), &name, &parent);

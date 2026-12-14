@@ -366,12 +366,13 @@ enum Group {
 }
 
 /// Ignored files are drawn in a muted olive, like in the IDE.
-const C_IGNORED: Color32 = Color32::from_rgb(0x9a, 0x94, 0x5c);
+pub const C_IGNORED: Color32 = Color32::from_rgb(0x9a, 0x94, 0x5c);
 
 /// One line of the Changes view.
 enum Row {
     Group { g: Group, title: String, key: String, paths: Vec<String>, open: bool },
-    Folder { g: Group, key: String, label: String, depth: usize, paths: Vec<String>, open: bool },
+    /// `dir`: the folder's path in the repository (without a trailing '/').
+    Folder { g: Group, key: String, label: String, dir: String, depth: usize, paths: Vec<String>, open: bool },
     File { e: StatusEntry, depth: usize, g: Group, show_dir: bool },
     /// With Amend: the last commit, whose files go into the amended one too.
     Amended { subject: String, n: usize, open: bool },
@@ -408,7 +409,8 @@ fn tree_rows(items: &[StatusEntry], title: &str, base: &str, g: Group, collapsed
         }
         d.files.push(i);
     }
-    fn walk(d: &Dir, prefix: &str, depth: usize, items: &[StatusEntry], title: &str, g: Group, collapsed: &std::collections::HashSet<String>, rows: &mut Vec<Row>) {
+    #[allow(clippy::too_many_arguments)]
+    fn walk(d: &Dir, prefix: &str, base: &str, depth: usize, items: &[StatusEntry], title: &str, g: Group, collapsed: &std::collections::HashSet<String>, rows: &mut Vec<Row>) {
         for (name, sub) in &d.dirs {
             let mut label = name.clone();
             let mut full = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
@@ -424,16 +426,17 @@ fn tree_rows(items: &[StatusEntry], title: &str, base: &str, g: Group, collapsed
             let mut idx = vec![];
             cur.all_files(&mut idx);
             let paths = idx.iter().map(|&i| items[i].path.clone()).collect();
-            rows.push(Row::Folder { g, key, label, depth, paths, open });
+            let dir = format!("{base}{full}");
+            rows.push(Row::Folder { g, key, label, dir, depth, paths, open });
             if open {
-                walk(cur, &full, depth + 1, items, title, g, collapsed, rows);
+                walk(cur, &full, base, depth + 1, items, title, g, collapsed, rows);
             }
         }
         for &i in &d.files {
             rows.push(Row::File { e: items[i].clone(), depth, g, show_dir: false });
         }
     }
-    walk(&root, "", 0, items, title, g, collapsed, rows);
+    walk(&root, "", base, 0, items, title, g, collapsed, rows);
 }
 
 impl App {
@@ -791,6 +794,10 @@ impl App {
         let mut patch_of: Option<Vec<String>> = None;
         let mut ignore: Option<(bool, Vec<String>)> = None;
         let mut delete: Option<Vec<String>> = None;
+        // A folder's menu: show it in the file manager, its history, delete its untracked files.
+        let mut reveal: Option<std::path::PathBuf> = None;
+        let mut dir_history: Option<String> = None;
+        let mut delete_dir: Option<(String, usize)> = None;
         let checkable = |g: Group| g != Group::Conflicts && g != Group::Ignored;
         // A click in the list brings the arrow keys to it. Up and down go through the files,
         // Enter opens the diff, Space takes the file into the commit or out of it.
@@ -906,7 +913,7 @@ impl App {
                             }
                         }
                     }
-                    Row::Folder { g, key, label, depth, paths, open } => {
+                    Row::Folder { g, key, label, dir, depth, paths, open } => {
                         let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click());
                         let cy = r.center().y;
                         if resp.hovered() {
@@ -940,6 +947,91 @@ impl App {
                             FontId::proportional(12.0),
                             theme::TEXT_DIM(),
                         );
+                        let resp = resp.on_hover_text(dir.as_str());
+                        let group = *g;
+                        resp.context_menu(|ui| {
+                            let slashed = format!("{dir}/");
+                            let files = format!("{n} {}", crate::i18n::plural(n, "file", "files"));
+                            let local = crate::chrome::repo_file(&root, dir);
+                            if ui.add_enabled(local.is_dir(), egui::Button::new(tr("Open in File Manager"))).clicked() {
+                                reveal = Some(local.clone());
+                            }
+                            let own = !matches!(group, Group::Nested(_));
+                            if own && group != Group::Unversioned && group != Group::Ignored {
+                                if ui.button(tr("Show History")).on_hover_text(tr("The commits that changed the files of this folder")).clicked() {
+                                    dir_history = Some(dir.clone());
+                                }
+                            }
+                            if own && group == Group::Unversioned {
+                                ui.separator();
+                                if ui.button(format!("{} ({files})", tr("Add to Git"))).on_hover_text(tr("Add the files of the folder to Git (git add)")).clicked() {
+                                    job = Some(Job::many("Add files", vec![vec!["add".into(), "--".into(), slashed.clone()]]));
+                                }
+                                use crate::ignore::{What, pattern};
+                                let mut exts: Vec<String> = paths.iter().filter_map(|p| pattern(p, What::Extension)).collect();
+                                exts.sort();
+                                exts.dedup();
+                                for (exclude, title, tip) in [
+                                    (false, "Add to .gitignore", "Hide from the Changes list for everyone: the line is added to .gitignore, which is committed"),
+                                    (true, "Add to .git/info/exclude", "Hide from the Changes list on this computer only; nothing to commit"),
+                                ] {
+                                    ui.menu_button(tr(title), |ui| {
+                                        if let Some(l) = pattern(&slashed, What::Path) {
+                                            if ui.button(&l).on_hover_text(tr("The whole folder")).clicked() {
+                                                ignore = Some((exclude, vec![l]));
+                                                ui.close();
+                                            }
+                                        }
+                                        if let Some(l) = pattern(&slashed, What::Name) {
+                                            if ui.button(&l).on_hover_text(tr("Every folder with this name, anywhere in the repository")).clicked() {
+                                                ignore = Some((exclude, vec![l]));
+                                                ui.close();
+                                            }
+                                        }
+                                        if !exts.is_empty() {
+                                            ui.separator();
+                                        }
+                                        for x in &exts {
+                                            if ui.button(x).on_hover_text(tr("Every file of this type, in any folder")).clicked() {
+                                                ignore = Some((exclude, vec![x.clone()]));
+                                                ui.close();
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(tr(tip));
+                                }
+                                if ui.button(tr("Delete…")).on_hover_text(tr("Delete the untracked files of the folder from the disk")).clicked() {
+                                    delete_dir = Some((slashed.clone(), n));
+                                }
+                            } else if own && group == Group::Changes {
+                                ui.separator();
+                                if ui.button(format!("{} ({files})", tr("Rollback…"))).on_hover_text(tr("Undo the changes of the files of this folder")).clicked() {
+                                    rollback = Some(paths.iter().filter_map(|p| entries.get(p)).map(|(e, _)| e.clone()).collect());
+                                }
+                            }
+                            if checkable(group) {
+                                ui.separator();
+                                if ui.button(format!("{} ({files})", tr("Include in Commit"))).clicked() {
+                                    toggle.extend(paths.iter().map(|p| (p.clone(), true)));
+                                }
+                                if ui.button(format!("{} ({files})", tr("Exclude from Commit"))).clicked() {
+                                    toggle.extend(paths.iter().map(|p| (p.clone(), false)));
+                                }
+                                if own && ui.button(tr("Create Patch…")).clicked() {
+                                    patch_of = Some(paths.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(tr("Copy Path")).clicked() {
+                                ui.ctx().copy_text(dir.clone());
+                                ui.close();
+                            }
+                            if ui.button(tr("Copy File Paths")).on_hover_text(tr("The paths of the listed files of the folder, one per line")).clicked() {
+                                ui.ctx().copy_text(paths.join("\n"));
+                                ui.close();
+                            }
+                        });
                         if resp.clicked() {
                             fold = Some(key.clone());
                         }
@@ -1321,6 +1413,12 @@ impl App {
         if let Some(p) = history {
             self.open_file_history(&p, None);
         }
+        if let Some(d) = reveal {
+            crate::chrome::open_in_file_manager(&d);
+        }
+        if let Some(d) = dir_history {
+            self.open_folder_history(&d);
+        }
         if let (Some((i, how)), Some(a)) = (amended_diff, &amended) {
             if let Some(f) = a.files.get(i) {
                 self.open_rev_file_diff(&a.hash, a.parent.as_deref(), f, how);
@@ -1377,6 +1475,15 @@ impl App {
         }
         if let Some((exclude, lines)) = ignore {
             self.add_to_ignore(exclude, lines);
+        }
+        if let Some((dir, n)) = delete_dir {
+            let what = format!("{n} {}", crate::i18n::plural(n, "file", "files"));
+            self.dialog = Some(Dialog::Confirm {
+                title: tr("Delete").into(),
+                text: crate::i18n::trf("Delete the files of the folder '{}' that are not in Git from the disk ({})? They cannot be brought back.", &[&dir, &what]),
+                ok: tr("Delete").into(),
+                job: Some(Job::many("Delete files", vec![vec!["clean".into(), "-f".into(), "-d".into(), "-q".into(), "--".into(), dir]])),
+            });
         }
         if let Some(paths) = delete {
             let n = paths.len();

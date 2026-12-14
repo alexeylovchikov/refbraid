@@ -1,17 +1,37 @@
-//! The files of the checked-out branch: the list git tracks (`git ls-files`), the tree of
-//! folders built from it, and the content of one file as it is in the working folder, for
-//! reading. Files that are not in git (not added yet, ignored) are not listed.
+//! The files of the working folder: the ones git tracks (`git ls-files`), the ones not added
+//! yet and the ignored ones (a folder ignored as a whole is one entry, not read into), the
+//! tree of folders built from them, and the content of one file as it is in the working
+//! folder, for reading.
 
 use crate::git;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-/// A tracked file.
+/// A file of the working folder.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Entry {
     /// "src/app/main.rs", with "/" on every system.
     pub path: String,
     pub kind: Kind,
+    pub track: Track,
+}
+
+impl Entry {
+    /// A tracked entry: what is needed to read one.
+    pub fn tracked(path: impl Into<String>, kind: Kind) -> Entry {
+        Entry { path: path.into(), kind, track: Track::Tracked }
+    }
+}
+
+/// What git does with a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Track {
+    #[default]
+    Tracked,
+    /// Not added to git yet.
+    Untracked,
+    /// Hidden by .gitignore, .git/info/exclude or the global excludes file.
+    Ignored,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,6 +41,9 @@ pub enum Kind {
     Link,
     /// A repository of its own inside this one.
     Submodule,
+    /// A folder not read into: ignored as a whole, or a repository of its own that is not a
+    /// submodule.
+    Folder,
 }
 
 /// The entries in the output of `git ls-files -s -z`: "<mode> <hash> <stage>\t<path>\0".
@@ -37,14 +60,29 @@ pub fn parse(out: &str) -> Vec<Entry> {
             Some("160000") => Kind::Submodule,
             _ => Kind::File,
         };
-        list.push(Entry { path: path.to_string(), kind });
+        list.push(Entry::tracked(path, kind));
     }
     list
 }
 
-/// The tracked files of the repository, as checked out.
+/// The paths in the output of `git ls-files -o -z` (with `--directory` a folder ends in "/").
+pub fn parse_others(out: &str, track: Track) -> Vec<Entry> {
+    out.split('\0')
+        .filter(|p| !p.is_empty() && *p != "/")
+        .map(|p| match p.strip_suffix('/') {
+            Some(dir) => Entry { path: dir.to_string(), kind: Kind::Folder, track },
+            None => Entry { path: p.to_string(), kind: Kind::File, track },
+        })
+        .collect()
+}
+
+/// The files of the working folder: the tracked ones as checked out, then the ones not added
+/// yet, then the ignored ones (a folder ignored as a whole is one entry).
 pub fn list(dir: &Path) -> Vec<Entry> {
-    parse(&git::run(dir, &["ls-files", "-s", "-z"]).stdout)
+    let mut list = parse(&git::run(dir, &["ls-files", "-s", "-z"]).stdout);
+    list.extend(parse_others(&git::run(dir, &["ls-files", "-o", "--exclude-standard", "-z"]).stdout, Track::Untracked));
+    list.extend(parse_others(&git::run(dir, &["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]).stdout, Track::Ignored));
+    list
 }
 
 /// A folder of the tree: its folders and the files right in it (indexes into the list).
@@ -52,9 +90,35 @@ pub fn list(dir: &Path) -> Vec<Entry> {
 pub struct Dir {
     pub dirs: BTreeMap<String, Dir>,
     pub files: Vec<usize>,
+    /// Tracked when anything in it is; else not added yet when anything is; else ignored.
+    pub track: Track,
+}
+
+fn rank(t: Track) -> u8 {
+    match t {
+        Track::Tracked => 0,
+        Track::Untracked => 1,
+        Track::Ignored => 2,
+    }
 }
 
 pub fn tree(list: &[Entry]) -> Dir {
+    fn settle(d: &mut Dir, list: &[Entry]) -> Track {
+        let mut t = Track::Ignored;
+        for sub in d.dirs.values_mut() {
+            let s = settle(sub, list);
+            if rank(s) < rank(t) {
+                t = s;
+            }
+        }
+        for &i in &d.files {
+            if rank(list[i].track) < rank(t) {
+                t = list[i].track;
+            }
+        }
+        d.track = t;
+        t
+    }
     let mut root = Dir::default();
     for (i, e) in list.iter().enumerate() {
         let mut at = &mut root;
@@ -67,14 +131,15 @@ pub fn tree(list: &[Entry]) -> Dir {
             }
         }
     }
+    settle(&mut root, list);
     root
 }
 
 /// A line of the tree as it is shown.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Row {
-    /// A folder: how deep, its path ("src/app") and whether it is open.
-    Dir { depth: usize, path: String, open: bool },
+    /// A folder: how deep, its path ("src/app"), whether it is open and what git does with it.
+    Dir { depth: usize, path: String, open: bool, track: Track },
     /// A file: how deep and its index in the list.
     File { depth: usize, index: usize },
 }
@@ -92,13 +157,14 @@ pub fn rows(list: &[Entry], root: &Dir, open: &HashSet<String>) -> Vec<Row> {
         for name in names {
             let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             let is_open = open.contains(&path);
-            out.push(Row::Dir { depth, path: path.clone(), open: is_open });
+            out.push(Row::Dir { depth, path: path.clone(), open: is_open, track: dir.dirs[name].track });
             if is_open {
                 walk(list, &dir.dirs[name], &path, depth + 1, open, out);
             }
         }
         let mut files = dir.files.clone();
-        files.sort_by_key(|&i| name_key(file_name(&list[i].path)));
+        // Folders not read into (ignored as a whole) go with the folders, before the files.
+        files.sort_by_key(|&i| (list[i].kind != Kind::Folder, name_key(file_name(&list[i].path))));
         out.extend(files.into_iter().map(|index| Row::File { depth, index }));
     }
     let mut out = vec![];
@@ -174,6 +240,9 @@ pub fn lines_of(bytes: &[u8]) -> Vec<String> {
 pub fn read(root: &Path, entry: &Entry) -> Content {
     if entry.kind == Kind::Submodule {
         return Content::Submodule;
+    }
+    if entry.kind == Kind::Folder {
+        return Content::Failed("a folder".into());
     }
     let path = crate::chrome::repo_file(root, &entry.path);
     // The link itself is looked at, never what it points to (that may be outside the repository).
@@ -353,7 +422,7 @@ mod tests {
     use crate::testrepo::TestRepo;
 
     fn e(path: &str) -> Entry {
-        Entry { path: path.into(), kind: Kind::File }
+        Entry::tracked(path, Kind::File)
     }
 
     #[test]
@@ -370,7 +439,7 @@ mod tests {
         let list = vec![e("zebra.txt"), e("Makefile"), e("src/main.rs"), e("src/app/view.rs"), e("src/app/Model.rs"), e("docs/a.md"), e("apple.txt")];
         let root = tree(&list);
         let name = |r: &Row| match r {
-            Row::Dir { depth, path, open } => format!("{}{}/{}", "  ".repeat(*depth), path, if *open { " -" } else { "" }),
+            Row::Dir { depth, path, open, .. } => format!("{}{}/{}", "  ".repeat(*depth), path, if *open { " -" } else { "" }),
             Row::File { depth, index } => format!("{}{}", "  ".repeat(*depth), file_name(&list[*index].path)),
         };
         let shown = |open: &[&str]| rows(&list, &root, &open.iter().map(|s| s.to_string()).collect()).iter().map(name).collect::<Vec<_>>();
@@ -415,10 +484,30 @@ mod tests {
         r.write("not-added.txt", "untracked\n");
         r.write("staged.txt", "new\n");
         r.git(&["add", "staged.txt"]);
+        r.write(".git/info/exclude", "build/\n*.log\n");
+        r.write("build/out/app.o", "obj");
+        r.write("docs/debug.log", "log");
         let files = list(&r.dir);
-        let paths: Vec<&str> = files.iter().map(|x| x.path.as_str()).collect();
-        // What git tracks, a file just added too; the one never added is not there.
-        assert_eq!(paths, vec!["README.md", "bin/data.bin", "docs/мои заметки.md", "staged.txt"]);
+        let seen: Vec<(&str, Kind, Track)> = files.iter().map(|x| (x.path.as_str(), x.kind, x.track)).collect();
+        // What git tracks, a file just added too; then the one never added, then the ignored
+        // ones: a folder ignored as a whole is one entry, not read into.
+        assert_eq!(
+            seen,
+            vec![
+                ("README.md", Kind::File, Track::Tracked),
+                ("bin/data.bin", Kind::File, Track::Tracked),
+                ("docs/мои заметки.md", Kind::File, Track::Tracked),
+                ("staged.txt", Kind::File, Track::Tracked),
+                ("not-added.txt", Kind::File, Track::Untracked),
+                ("build", Kind::Folder, Track::Ignored),
+                ("docs/debug.log", Kind::File, Track::Ignored),
+            ]
+        );
+        let root = tree(&files);
+        assert_eq!((root.dirs["docs"].track, root.track), (Track::Tracked, Track::Tracked));
+        assert_eq!(tree(&files[4..]).track, Track::Untracked);
+        assert_eq!(tree(&files[5..]).track, Track::Ignored);
+        assert_eq!(read(&r.dir, &files[5]), Content::Failed("a folder".into()));
         let get = |p: &str| read(&r.dir, files.iter().find(|x| x.path == p).unwrap());
         assert_eq!(get("README.md"), Content::Text(vec!["# Title".into(), "".into(), "text".into()]));
         assert_eq!(get("docs/мои заметки.md"), Content::Text(vec!["строка один".into(), "строка два".into()]));
@@ -433,7 +522,7 @@ mod tests {
         assert_eq!(get("README.md"), Content::Text(vec!["# Changed".into()]));
         std::fs::remove_file(r.dir.join("staged.txt")).unwrap();
         assert_eq!(get("staged.txt"), Content::Missing);
-        assert_eq!(read(&r.dir, &Entry { path: "vendor/lib".into(), kind: Kind::Submodule }), Content::Submodule);
+        assert_eq!(read(&r.dir, &Entry::tracked("vendor/lib", Kind::Submodule)), Content::Submodule);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/etc/hostname", r.dir.join("link")).unwrap();

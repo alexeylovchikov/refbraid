@@ -2,10 +2,10 @@
 //! a file is opened in for reading (a double-click in the tree) and, with Edit, for editing.
 
 use crate::app::{App, OpenDiff, Tab, file_name};
-use crate::files::{self, Content, Entry, Kind, Row};
+use crate::files::{self, Content, Entry, Kind, Row, Track};
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Icon};
-use eframe::egui::{self, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -235,7 +235,7 @@ impl App {
                 return;
             }
             let Some(root) = self.repo.as_ref().map(|r| r.path.clone()) else { return };
-            let content = files::read(&root, &Entry { path: path.to_string(), kind });
+            let content = files::read(&root, &Entry::tracked(path.to_string(), kind));
             if let Some(diff) = content_diff(path, &content) {
                 self.show_read_file(path, diff, OpenDiff::Follow);
             }
@@ -247,7 +247,7 @@ impl App {
         // A screenshot shows the file at once: read here, not on a thread.
         if self.screenshot.is_some() && !cfg!(test) {
             if let Some(root) = self.repo.as_ref().map(|r| r.path.clone()) {
-                self.file_tabs[i].content = Some(files::read(&root, &Entry { path: path.to_string(), kind }));
+                self.file_tabs[i].content = Some(files::read(&root, &Entry::tracked(path.to_string(), kind)));
                 self.file_tabs[i].stale = false;
                 self.promote_file_tab(i);
             }
@@ -301,7 +301,7 @@ impl App {
             }
             let Some(path) = d.source.as_ref().map(|s| s.path().to_string()) else { continue };
             // A file that is gone or is no text any more keeps what was read last.
-            let Content::Text(lines) = files::read(&root, &Entry { path, kind: Kind::File }) else { continue };
+            let Content::Text(lines) = files::read(&root, &Entry::tracked(path, Kind::File)) else { continue };
             if lines.len() == d.diff.unified.len() && lines.iter().zip(&d.diff.unified).all(|(a, b)| *a == b.1) {
                 continue;
             }
@@ -733,6 +733,8 @@ impl App {
         }
         let filter = self.files.filter.trim().to_string();
         let mut act: Option<Act> = None;
+        // The tracked files with changes are coloured as in the Changes list.
+        let changed: std::collections::HashMap<&str, char> = self.repo.as_ref().map(|r| r.status.iter().filter(|e| !e.is_untracked()).map(|e| (e.path.as_str(), e.kind())).collect()).unwrap_or_default();
         if filter.is_empty() {
             if self.files.rows.is_none() {
                 self.files.rows = Some(files::rows(&self.files.list, &self.files.root, &self.files.open));
@@ -744,8 +746,8 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for n in range {
                     match &rows[n] {
-                        Row::Dir { depth, path, open } => {
-                            let resp = tree_row(ui, *depth, Some(*open), files::file_name(path), "", false, None);
+                        Row::Dir { depth, path, open, track } => {
+                            let resp = tree_row(ui, *depth, Some(*open), files::file_name(path), "", false, None, track_color(*track, None));
                             if resp.clicked() {
                                 act = Some(Act::Toggle(path.clone()));
                             }
@@ -762,7 +764,7 @@ impl App {
                         }
                         Row::File { depth, index } => {
                             let e = &st.list[*index];
-                            file_row(ui, *depth, *index, e, "", st.selected.as_deref() == Some(e.path.as_str()), &mut act);
+                            file_row(ui, *depth, *index, e, "", st.selected.as_deref() == Some(e.path.as_str()), changed.get(e.path.as_str()).copied(), &mut act);
                         }
                     }
                 }
@@ -784,7 +786,7 @@ impl App {
                     let e = &st.list[found[n]];
                     // The folder after the name, so files of one name can be told apart.
                     let dir = e.path.rsplit_once('/').map_or("", |x| x.0);
-                    file_row(ui, 0, found[n], e, dir, st.selected.as_deref() == Some(e.path.as_str()), &mut act);
+                    file_row(ui, 0, found[n], e, dir, st.selected.as_deref() == Some(e.path.as_str()), changed.get(e.path.as_str()).copied(), &mut act);
                 }
             });
         }
@@ -847,7 +849,7 @@ impl App {
         }
         if tab.stale && tab.wait.is_none() {
             tab.stale = false;
-            let entry = Entry { path: tab.path.clone(), kind: tab.kind };
+            let entry = Entry::tracked(tab.path.clone(), tab.kind);
             if wait_here {
                 tab.content = Some(files::read(&root, &entry));
                 tab.colors = None;
@@ -1036,7 +1038,7 @@ fn paint_file_icon(p: &egui::Painter, r: Rect, path: &str) {
 }
 
 /// A line of the tree: a folder (`open` says whether it shows what is in it) or a file.
-fn tree_row(ui: &mut Ui, depth: usize, open: Option<bool>, name: &str, note: &str, selected: bool, file: Option<&str>) -> egui::Response {
+fn tree_row(ui: &mut Ui, depth: usize, open: Option<bool>, name: &str, note: &str, selected: bool, file: Option<&str>, color: Color32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     let p = ui.painter_at(r);
     if selected {
@@ -1057,12 +1059,23 @@ fn tree_row(ui: &mut Ui, depth: usize, open: Option<bool>, name: &str, note: &st
     }
     x += 20.0;
     let font = FontId::proportional(13.0);
-    let w = theme::paint_clipped(&p, pos2(x, cy), name, font, theme::TEXT(), r.right() - x - 6.0);
+    let w = theme::paint_clipped(&p, pos2(x, cy), name, font, color, r.right() - x - 6.0);
     if !note.is_empty() {
         let nx = x + w + 8.0;
         theme::paint_clipped(&p, pos2(nx, cy), note, FontId::proportional(12.0), theme::TEXT_DIM(), (r.right() - nx - 6.0).max(0.0));
     }
     resp
+}
+
+/// The colour of a name in the tree: a file not added yet and an ignored one as in the
+/// Changes list, a tracked one by its change (if it has one).
+fn track_color(track: Track, change: Option<char>) -> Color32 {
+    match (track, change) {
+        (Track::Untracked, _) => theme::UNVERSIONED(),
+        (Track::Ignored, _) => theme::adapt(crate::commit_view::C_IGNORED),
+        (Track::Tracked, Some(c)) => crate::app::status_color(c),
+        (Track::Tracked, None) => theme::TEXT(),
+    }
 }
 
 /// What a tab of the diff kind shows for a file read from the working folder: its text or its
@@ -1077,20 +1090,44 @@ fn content_diff(path: &str, content: &Content) -> Option<crate::git::DiffText> {
 
 /// A file of the tree or of the found list: a click shows it in the quick-view tab, a
 /// double-click opens it there.
-fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selected: bool, act: &mut Option<Act>) {
+fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selected: bool, change: Option<char>, act: &mut Option<Act>) {
     let note = match e.kind {
         Kind::Link => tr("link").to_string(),
         Kind::Submodule => tr("submodule").to_string(),
-        Kind::File => dir.to_string(),
+        Kind::File | Kind::Folder => dir.to_string(),
     };
-    let resp = tree_row(ui, depth, None, files::file_name(&e.path), &note, selected, Some(&e.path));
+    let folder = e.kind == Kind::Folder;
+    let resp = tree_row(ui, depth, None, files::file_name(&e.path), &note, selected, (!folder).then_some(e.path.as_str()), track_color(e.track, change));
+    let resp = match e.track {
+        Track::Tracked => resp,
+        Track::Untracked => resp.on_hover_text(tr("Not added to Git")),
+        Track::Ignored => resp.on_hover_text(tr("Ignored by Git")),
+    };
+    if folder {
+        // A folder ignored as a whole is not read into: the file manager shows it.
+        if resp.double_clicked() {
+            *act = Some(Act::Reveal(e.path.clone()));
+        }
+        let path = e.path.clone();
+        resp.context_menu(|ui| {
+            if ui.button(tr("Open in File Manager")).clicked() {
+                *act = Some(Act::Reveal(path.clone()));
+                ui.close();
+            }
+            if ui.button(tr("Copy Path")).clicked() {
+                ui.ctx().copy_text(path.clone());
+                ui.close();
+            }
+        });
+        return;
+    }
     if resp.double_clicked() {
         *act = Some(Act::Quick(index));
     } else if resp.clicked() {
         *act = Some(Act::Select(e.path.clone()));
     }
     let path = e.path.clone();
-    let plain = e.kind == Kind::File;
+    let plain = e.kind == Kind::File && e.track == Track::Tracked;
     resp.on_hover_text(&e.path).context_menu(|ui| {
         if ui.button(tr("Open")).on_hover_text(tr("Show the file in a tab, for reading")).clicked() {
             *act = Some(Act::Open(index));
@@ -1115,11 +1152,16 @@ fn file_row(ui: &mut Ui, depth: usize, index: usize, e: &Entry, dir: &str, selec
         }
         // A submodule is a repository of its own: it is renamed and removed otherwise.
         let own = e.kind != Kind::Submodule;
-        if ui.add_enabled(own, egui::Button::new(tr("Rename…"))).on_hover_text(tr("Give the file another name (git mv)")).clicked() {
+        let (rename_tip, delete_tip) = if e.track == Track::Tracked {
+            (tr("Give the file another name (git mv)"), tr("Delete the file from the disk and from Git (git rm)"))
+        } else {
+            (tr("Give the file another name"), tr("Delete the file from the disk"))
+        };
+        if ui.add_enabled(own, egui::Button::new(tr("Rename…"))).on_hover_text(rename_tip).clicked() {
             *act = Some(Act::Rename(path.clone()));
             ui.close();
         }
-        if ui.add_enabled(own, egui::Button::new(tr("Delete…"))).on_hover_text(tr("Delete the file from the disk and from Git (git rm)")).clicked() {
+        if ui.add_enabled(own, egui::Button::new(tr("Delete…"))).on_hover_text(delete_tip).clicked() {
             *act = Some(Act::Delete(path.clone()));
             ui.close();
         }
@@ -1159,9 +1201,38 @@ impl App {
         self.diffs.iter().any(|d| d.edit.as_ref().is_some_and(|e| e.e.modified()) && d.source.as_ref().is_some_and(|s| s.path() == path))
     }
 
+    /// Whether Git tracks the file (as the Files tab last read the list; a file it does not
+    /// list is taken as tracked, so git mv and git rm guard it).
+    pub fn file_is_tracked(&self, path: &str) -> bool {
+        self.files.list.iter().find(|e| e.path == path).is_none_or(|e| e.track == Track::Tracked)
+    }
+
+    /// Rename a file Git does not track: on the disk, in its folder.
+    pub fn rename_on_disk(&mut self, old: &str, new: &str) {
+        let Some(root) = self.repo.as_ref().map(|r| r.path.clone()) else { return };
+        if let Err(e) = std::fs::rename(crate::chrome::repo_file(&root, old), crate::chrome::repo_file(&root, new)) {
+            self.notify(crate::app::Toast { title: tr("Rename failed").into(), text: e.to_string(), ok: false, at: std::time::Instant::now() });
+        }
+        if self.files.selected.as_deref() == Some(old) {
+            self.files.selected = Some(new.to_string());
+        }
+        self.refresh_soon();
+    }
+
     /// Files → Delete…: ask, then `git rm` the file. A file with changes not committed is
-    /// refused by git, so nothing that is not in Git is lost.
+    /// refused by git, so nothing that is not in Git is lost. A file Git does not track is
+    /// deleted from the disk (`git clean`), after a question that says it can't be brought back.
     fn delete_file(&mut self, path: &str) {
+        if !self.file_is_tracked(path) {
+            self.dialog = Some(crate::app::Dialog::Confirm {
+                title: tr("Delete File").into(),
+                text: crate::i18n::trf("Delete '{}' from the disk? The file is not in Git, so it cannot be brought back.", &[&path]),
+                ok: tr("Delete").into(),
+                // -x: an ignored file is deleted too; only the path given is touched.
+                job: Some(crate::app::Job::many("Delete file", vec![vec!["clean".into(), "-f".into(), "-x".into(), "-q".into(), "--".into(), path.to_string()]])),
+            });
+            return;
+        }
         let changed = self.repo.as_ref().is_some_and(|r| r.status.iter().any(|e| e.path == path && !e.is_untracked()));
         let mut text = crate::i18n::trf("Delete '{}' from the disk and from Git?", &[&path]);
         text.push_str("\n\n");
@@ -1209,6 +1280,21 @@ mod tests {
         assert!(!r.dir.join("README.md").exists());
         r.git(&["restore", "--source=HEAD", "--staged", "--worktree", "--", "README.md"]);
         assert_eq!(r.read("README.md"), "# Title\n");
+        // Files not in Git, one not added yet and one ignored: renamed on the disk, deleted
+        // with git clean after a question.
+        r.write(".git/info/exclude", "*.log\n");
+        r.write("notes.txt", "draft\n");
+        r.write("debug.log", "log\n");
+        app.show_files_tab();
+        app.files_tick();
+        assert!(!app.file_is_tracked("notes.txt") && !app.file_is_tracked("debug.log") && app.file_is_tracked("src/new.rs"));
+        app.rename_on_disk("notes.txt", "todo.txt");
+        assert_eq!(r.read("todo.txt"), "draft\n");
+        assert!(!r.dir.join("notes.txt").exists());
+        app.delete_file("debug.log");
+        let Some(crate::app::Dialog::Confirm { job: Some(job), .. }) = app.dialog.take() else { panic!("no question asked") };
+        r.run(&job.cmds);
+        assert!(!r.dir.join("debug.log").exists() && r.dir.join("todo.txt").exists());
         // A file with changes not committed: git refuses and the changes stay.
         r.write("src/other.rs", "fn b() { changed }\n");
         assert!(!r.try_git(&["rm", "-q", "--", "src/other.rs"]));
@@ -1270,7 +1356,7 @@ mod tests {
         // every line unchanged and numbered, so it is selected and searched like a diff.
         app.open_file_tab("src/main.rs");
         assert!(!app.promote_file_tab(0), "nothing is read yet");
-        let entry = Entry { path: "src/main.rs".into(), kind: Kind::File };
+        let entry = Entry::tracked("src/main.rs", Kind::File);
         app.file_tabs[0].content = Some(files::read(&r.dir, &entry));
         assert!(app.promote_file_tab(0));
         assert!(app.file_tabs.is_empty());
@@ -1293,7 +1379,7 @@ mod tests {
         r.commit("Add a binary");
         app.open_file_tab("data.bin");
         let i = app.file_tabs.len() - 1;
-        app.file_tabs[i].content = Some(files::read(&r.dir, &Entry { path: "data.bin".into(), kind: Kind::File }));
+        app.file_tabs[i].content = Some(files::read(&r.dir, &Entry::tracked("data.bin", Kind::File)));
         assert!(!app.promote_file_tab(i));
         assert_eq!(app.file_tabs.len(), 1);
     }
@@ -1310,7 +1396,7 @@ mod tests {
         let read_all = |app: &mut App| {
             while let Some(i) = app.file_tabs.iter().position(|t| t.content.is_none()) {
                 let t = &mut app.file_tabs[i];
-                t.content = Some(files::read(&r.dir, &Entry { path: t.path.clone(), kind: t.kind }));
+                t.content = Some(files::read(&r.dir, &Entry::tracked(t.path.clone(), t.kind)));
                 assert!(app.promote_file_tab(i));
             }
         };
@@ -1362,7 +1448,7 @@ mod tests {
         app.show_files_tab();
         app.files_tick();
         app.open_file_tab("app.yml");
-        app.file_tabs[0].content = Some(files::read(&r.dir, &Entry { path: "app.yml".into(), kind: Kind::File }));
+        app.file_tabs[0].content = Some(files::read(&r.dir, &Entry::tracked("app.yml", Kind::File)));
         assert!(app.promote_file_tab(0));
         let t = app.diffs[0].edit.as_mut().expect("editing");
         assert_eq!(t.e.text, "name: one\nport: 1\n");
@@ -1395,7 +1481,7 @@ mod tests {
         r.commit("Add a Latin-1 file");
         app.open_file_tab("latin.txt");
         let k = app.file_tabs.len() - 1;
-        app.file_tabs[k].content = Some(files::read(&r.dir, &Entry { path: "latin.txt".into(), kind: Kind::File }));
+        app.file_tabs[k].content = Some(files::read(&r.dir, &Entry::tracked("latin.txt", Kind::File)));
         assert!(app.promote_file_tab(k));
         let j = app.diffs.len() - 1;
         assert!(app.diffs[j].edit.is_none());

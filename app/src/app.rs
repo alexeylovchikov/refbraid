@@ -2944,6 +2944,17 @@ impl App {
         }
     }
 
+    /// The log of the commits that changed the files of a folder, in a log tab of its own.
+    pub fn open_folder_history(&mut self, dir: &str) {
+        let number = self.log_tabs.iter().map(|t| t.number).max().unwrap_or(1) + 1;
+        let state = LogState { path_filter: Some(dir.to_string()), path_input: dir.to_string(), ..Default::default() };
+        self.log_tabs.push(LogTab { number, state: Some(state) });
+        self.switch_log(self.log_tabs.len() - 1);
+        if let Some(&first) = self.repo.as_ref().and_then(|r| r.visible.first()) {
+            self.select_commit(first);
+        }
+    }
+
     pub fn navigate_to(&mut self, rev: &str) {
         let Some(repo) = self.repo.as_mut() else { return };
         let hash = git::run(
