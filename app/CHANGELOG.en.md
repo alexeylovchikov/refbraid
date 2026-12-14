@@ -1,6 +1,12 @@
 # Changelog
 
-<!-- last-commit: dd07f6d9401ab8b34633c7d5fcd873c7fcc27949 -->
+<!-- last-commit: db5545b60fad5ae2892d25919888c5fcd5c9925d -->
+
+## 0.9.3 — 2026-12-14
+
+### New
+- **Folder menu in Changes**: a folder of the Changes list now has a context menu — **Open in File Manager**, **Show History** (the commits that changed the folder's files, in a log tab of its own), **Include in Commit** and **Exclude from Commit** for all its files, **Create Patch…**, **Copy Path** and **Copy File Paths**. A folder with changed files has **Rollback…**, and a folder under **Unversioned Files** has **Add to Git**, **Add to .gitignore** and **Add to .git/info/exclude** (the folder itself, every folder with that name, or files by extension) and **Delete…**, which deletes its files that are not in Git from the disk after a question.
+- The **Files** tab now lists the files that are not in Git too: the ones not added yet and the ignored ones, coloured as in the Changes list (a folder ignored as a whole is one line, and a double-click opens it in the file manager). Tracked files with changes are coloured by their kind of change. A file not in Git can be renamed (**Rename…**) and deleted (**Delete…**) as well — on the disk only, after a question saying it cannot be brought back.
 
 ## 0.9.2 — 2026-12-09
 
