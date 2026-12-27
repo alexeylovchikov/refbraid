@@ -4,7 +4,7 @@
 use crate::app::{App, Dialog, Job};
 use crate::i18n::tr;
 use crate::theme;
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText};
 
 /// The Tracked Patterns window.
 pub struct LfsForm {
@@ -21,28 +21,6 @@ impl App {
             return;
         }
         self.run_job(Job::many(title, cmds));
-    }
-
-    /// The items of Git → LFS.
-    pub fn lfs_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(240.0);
-        if ui.button(tr("Pull")).on_hover_text(tr("Download the LFS files of the current commit and put them into the working folder (git lfs pull)")).clicked() {
-            self.run_lfs("LFS pull", crate::lfs::pull_args());
-            ui.close();
-        }
-        if ui.button(tr("Fetch")).on_hover_text(tr("Download the LFS files of the current commit without touching the working folder (git lfs fetch)")).clicked() {
-            self.run_lfs("LFS fetch", crate::lfs::fetch_args(false));
-            ui.close();
-        }
-        if ui.button(tr("Fetch All")).on_hover_text(tr("Download the LFS files of every branch and commit: may be a lot (git lfs fetch --all)")).clicked() {
-            self.run_lfs("LFS fetch", crate::lfs::fetch_args(true));
-            ui.close();
-        }
-        ui.separator();
-        if ui.button(tr("Tracked Patterns…")).on_hover_text(tr("Which files of the repository are kept in LFS")).clicked() {
-            self.open_lfs_patterns();
-            ui.close();
-        }
     }
 
     pub fn open_lfs_patterns(&mut self) {

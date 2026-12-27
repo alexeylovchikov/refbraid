@@ -31,6 +31,10 @@ winit = { version = "0.30.13", default-features = false, features = ["x11", "rwh
 # macOS: a screenshot run must not bring its window in front of the person's work.
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+# The menu bar of the system and the window's buttons (the versions eframe uses too).
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
 
 # Puts the icon and version details into the Windows .exe (only used when building for Windows).
 [build-dependencies]

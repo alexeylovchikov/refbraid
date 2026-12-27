@@ -182,7 +182,7 @@ impl App {
         // Built-in title bar: this bar is the window's title bar — drag to move,
         // double-click to maximise / restore. Buttons drawn later take clicks first.
         let own_frame = self.own_window_frame();
-        if own_frame {
+        if own_frame || cfg!(target_os = "macos") {
             let bar = ui.interact(rect, egui::Id::unique("title_drag"), Sense::click_and_drag());
             if bar.double_clicked() {
                 let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
@@ -193,28 +193,44 @@ impl App {
         }
 
         ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-            ui.painter().rect_filled(r, 4.0, theme::rgb(0x2f, 0x5f, 0xd8));
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "RB",
-                FontId::proportional(10.0),
-                Color32::WHITE,
-            );
-            ui.add_space(8.0);
-            // The menu bar takes only as much room as its menus need (measured on the previous frame).
-            let start = ui.cursor().min.x;
-            let w_id = egui::Id::unique("title_menus_width");
-            let menus_w = ui.ctx().data(|d| d.get_temp::<f32>(w_id)).unwrap_or(140.0);
-            let right = ui.allocate_ui(vec2(menus_w, 26.0), |ui| self.menus(ui)).inner;
-            let used = (right - start).max(40.0);
-            if (used - menus_w).abs() > 0.5 {
-                ui.ctx().data_mut(|d| d.insert_temp(w_id, used));
-                ui.ctx().request_repaint();
+            // macOS: the window's own buttons stand here instead of the sign (except in full screen).
+            #[cfg(target_os = "macos")]
+            let buttons = {
+                let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                crate::mac_menu::window_buttons_end(full).map(|x| x / ui.ctx().zoom_factor())
+            };
+            #[cfg(not(target_os = "macos"))]
+            let buttons: Option<f32> = None;
+            if let Some(end) = buttons {
+                ui.add_space(end);
+            } else {
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                ui.painter().rect_filled(r, 4.0, theme::rgb(0x2f, 0x5f, 0xd8));
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "RB",
+                    FontId::proportional(10.0),
+                    Color32::WHITE,
+                );
             }
-            ui.add_space(35.0);
+            if crate::menus::NATIVE {
+                ui.add_space(12.0);
+            } else {
+                ui.add_space(8.0);
+                // The menu bar takes only as much room as its menus need (measured on the previous frame).
+                let start = ui.cursor().min.x;
+                let w_id = egui::Id::unique("title_menus_width");
+                let menus_w = ui.ctx().data(|d| d.get_temp::<f32>(w_id)).unwrap_or(140.0);
+                let right = ui.allocate_ui(vec2(menus_w, 26.0), |ui| self.menus(ui)).inner;
+                let used = (right - start).max(40.0);
+                if (used - menus_w).abs() > 0.5 {
+                    ui.ctx().data_mut(|d| d.insert_temp(w_id, used));
+                    ui.ctx().request_repaint();
+                }
+                ui.add_space(35.0);
+            }
             self.branch_widget(ui);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -276,118 +292,6 @@ impl App {
         });
     }
 
-    /// The main menus; returns the right edge of the last one.
-    fn menus(&mut self, ui: &mut Ui) -> f32 {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(tr("File"), |ui| {
-                if ui.button(self.menu_line("open")).clicked() {
-                    self.choose_folder();
-                }
-                if ui.button(tr("Clone…")).on_hover_text(tr("Download a repository from a server (or copy one from a folder) and open it")).clicked() {
-                    self.open_clone();
-                }
-                if ui.button(tr("New Repository…")).on_hover_text(tr("Make a folder a Git repository (git init) and open it")).clicked() {
-                    self.new_repository();
-                }
-                ui.menu_button(tr("Recent Repositories"), |ui| {
-                    let recent = self.settings.recent.clone();
-                    match recent_list(ui, &recent, &self.settings.fav_repos) {
-                        Some(RecentPick::Open(r)) => self.open(&r),
-                        Some(RecentPick::Star(r)) => self.toggle_favorite_repo(&r),
-                        None => {}
-                    }
-                });
-                if ui.button(self.menu_line("settings")).clicked() {
-                    self.show_settings = true;
-                }
-                ui.separator();
-                if crate::integrate::SUPPORTED {
-                    let label = if cfg!(windows) {
-                        if crate::integrate::installed() {
-                            "Update \"Open in RefBraid\" in Explorer"
-                        } else {
-                            "Add \"Open in RefBraid\" to Explorer"
-                        }
-                    } else if crate::integrate::installed() {
-                        "Update \"Open With\" in Files (Nautilus)"
-                    } else {
-                        "Add to Files (Nautilus) \"Open With\""
-                    };
-                    if ui.button(label).clicked() {
-                        self.install_integration();
-                    }
-                }
-                ui.separator();
-                if ui.button(tr("Close Repository")).clicked() {
-                    match self.repo.as_ref().map(|r| r.path.clone()) {
-                        Some(p) => self.close_repo_tab(&p),
-                        None => self.repo = None,
-                    }
-                }
-                if ui.button(tr("Exit")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            let has = self.repo.is_some();
-            ui.add_enabled_ui(has, |ui| {
-                ui.menu_button(tr("Git"), |ui| self.git_menu(ui));
-            });
-            ui.menu_button(tr("View"), |ui| {
-                let mut fav = self.show_favorites;
-                if ui.checkbox(&mut fav, tr("Favorite Repositories")).changed() {
-                    self.toggle_favorites();
-                }
-                ui.checkbox(&mut self.show_commit, tr("Commit Panel"));
-                ui.checkbox(&mut self.show_branches, tr("Branches"));
-                ui.checkbox(&mut self.show_details, tr("Commit Details"));
-                ui.separator();
-                if ui.button(tr("Log")).clicked() {
-                    self.tab = Tab::Log;
-                }
-                if ui.button(tr("Console")).clicked() {
-                    self.tab = Tab::Console;
-                }
-                ui.separator();
-                if ui.button(tr("Refresh    F5")).clicked() {
-                    self.refresh();
-                }
-            });
-            ui.menu_button(tr("Help"), |ui| {
-                if ui.button(self.menu_line("palette")).clicked() {
-                    self.run_action("palette");
-                }
-                if ui.button(tr("Keyboard Shortcuts")).clicked() {
-                    self.shortcuts();
-                }
-                if ui.button(tr("Changelog")).clicked() {
-                    self.dialog = Some(Dialog::Changelog);
-                }
-                self.update_menu_item(ui);
-                ui.separator();
-                ui.menu_button(tr("Examples"), |ui| {
-                    ui.set_min_width(170.0);
-                    if ui.button(tr("Sample Repository")).on_hover_text(tr("A small repository with branches, tags and history, to try things out")).clicked() {
-                        if let Some(d) = crate::demo::ensure_demo() {
-                            self.open(&d);
-                        }
-                        ui.close();
-                    }
-                    if ui.button(tr("Merge Conflicts")).on_hover_text(tr("A sample repository stopped by merge conflicts of every kind, to try resolving them")).clicked() {
-                        self.open_conflict_example();
-                        ui.close();
-                    }
-                });
-                if ui.button(tr("About")).clicked() {
-                    self.open_about();
-                }
-            })
-            .response
-            .rect
-            .right()
-        })
-        .inner
-    }
-
     /// The Keyboard Shortcuts window: the actions that have a shortcut now, then the keys that
     /// work in their place.
     pub fn shortcuts(&mut self) {
@@ -412,99 +316,6 @@ impl App {
         }
         text.push_str(&format!("\n{}", tr("Shortcuts are changed in Settings → Keymap; every action is also in Help → Find Action.")));
         self.dialog = Some(Dialog::Message { title: tr("Keyboard shortcuts").into(), text });
-    }
-
-    pub fn git_menu(&mut self, ui: &mut Ui) {
-        // Undo of the last action (commit, reset, merge, checkout, deleted branch, dropped stash…).
-        match (&self.undo, &self.undo_note) {
-            (Some(rec), _) => {
-                let label = format!("{} {}…", tr(if rec.redo { "Redo" } else { "Undo" }), rec.title);
-                if ui.add(egui::Button::new(label).shortcut_text(self.key_of("undo"))).on_hover_text(tr("Put the branches back where they were before the last action; you see what will be done first")).clicked() {
-                    self.open_undo();
-                }
-            }
-            (None, Some(pushed)) => {
-                ui.add_enabled(false, egui::Button::new(format!("{} {pushed}", tr("Undo")))).on_disabled_hover_text(tr("The last action sent commits to the server; that cannot be undone from here"));
-            }
-            (None, None) => {
-                ui.add_enabled(false, egui::Button::new(tr("Undo"))).on_disabled_hover_text(tr("Nothing to undo yet: the last action that moved a branch, a tag or a stash can be undone here"));
-            }
-        }
-        ui.separator();
-        if ui.button(self.menu_line("commit")).clicked() {
-            self.open_commit();
-        }
-        if ui.button(self.menu_line("push")).clicked() {
-            self.open_push_dialog();
-        }
-        if ui.button(self.menu_line("pull")).clicked() {
-            self.open_pull_dialog();
-        }
-        if ui.button(tr("Fetch")).clicked() {
-            self.fetch();
-        }
-        ui.separator();
-        if ui.button(tr("New Branch…")).clicked() {
-            self.open_new_branch("HEAD");
-        }
-        if ui.button(tr("New Tag…")).clicked() {
-            self.dialog = Some(Dialog::NewTag {
-                rev: "HEAD".into(),
-                name: String::new(),
-                message: String::new(),
-            });
-        }
-        if ui.button(tr("Reflog")).on_hover_text(tr("Where HEAD has been: find and bring back commits lost after a reset, a rebase or a deleted branch")).clicked() {
-            self.open_reflog();
-        }
-        if ui.button(tr("Checkout Tag or Revision…")).clicked() {
-            self.dialog = Some(Dialog::Checkout { rev: String::new() });
-        }
-        if ui.button(tr("Bisect…")).on_hover_text(tr("Find the commit that broke something by trying commits between a good and a bad one")).clicked() {
-            self.open_bisect_dialog(None, None);
-        }
-        ui.separator();
-        if ui.button(tr("Stash Changes…")).clicked() {
-            self.open_stash_dialog();
-        }
-        if ui.button(tr("Unstash Changes…")).clicked() {
-            self.show_commit = true;
-            self.commit_tab = CommitTab::Stash;
-        }
-        ui.separator();
-        let open = self.repo.is_some();
-        if ui.add_enabled(open, egui::Button::new(tr("Create Patch…"))).on_hover_text(tr("Save the local changes to a .patch file")).clicked() {
-            self.open_create_patch(vec![]);
-        }
-        if ui.add_enabled(open, egui::Button::new(tr("Apply Patch…"))).on_hover_text(tr("Apply a .patch or .diff file (you can also drop one on the window)")).clicked() {
-            self.choose_patch();
-        }
-        if ui.button(tr("Clean…")).on_hover_text(tr("Delete the files that are not in Git (git clean); the list is shown first")).clicked() {
-            self.open_clean();
-        }
-        ui.add_enabled_ui(open, |ui| ui.menu_button(tr("LFS"), |ui| self.lfs_menu(ui)));
-        self.hosting_menu_item(ui);
-        if self.repo.as_ref().is_some_and(|r| !r.submodules.is_empty()) && ui.button(tr("Update Submodules")).on_hover_text(tr("Check out the recorded commit in every submodule, fetching the ones that are not there yet (git submodule update --init --recursive)")).clicked() {
-            self.confirm_submodule_update(None);
-            ui.close();
-        }
-        ui.separator();
-        if ui.add_enabled(self.repo.is_some(), egui::Button::new(tr("Git Config…"))).on_hover_text(tr("Remotes, user name and email, and other git settings")).clicked() {
-            self.open_git_config();
-        }
-        let op = self.repo.as_ref().and_then(|r| r.state.operation);
-        if let Some(op) = op {
-            ui.separator();
-            if op != git::Operation::Merge && ui.button(format!("Continue {}", op.title())).clicked() {
-                self.run_job(Job::one(
-                    &format!("Continue {}", op.title()),
-                    &[op.command(), "--continue"],
-                ));
-            }
-            if ui.button(format!("Abort {}", op.title())).clicked() {
-                self.run_job(Job::one(&format!("Abort {}", op.title()), &[op.command(), "--abort"]));
-            }
-        }
     }
 
     fn branch_widget(&mut self, ui: &mut Ui) {
@@ -1171,13 +982,13 @@ impl App {
 
 /// Recent repositories as rows: the name stands out, the folder is dimmed and lined up
 /// in a second column. Returns the one that was clicked (and closes the menu).
-enum RecentPick {
+pub enum RecentPick {
     Open(PathBuf),
     /// The star at the end of the row: add to / remove from Favorites.
     Star(PathBuf),
 }
 
-fn recent_list(ui: &mut Ui, recent: &[PathBuf], favs: &[crate::settings::FavRepo]) -> Option<RecentPick> {
+pub fn recent_list(ui: &mut Ui, recent: &[PathBuf], favs: &[crate::settings::FavRepo]) -> Option<RecentPick> {
     if recent.is_empty() {
         ui.label(RichText::new(tr("Nothing yet")).color(theme::TEXT_DIM()));
         return None;

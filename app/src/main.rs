@@ -20,6 +20,9 @@ mod details_view;
 mod dialogs;
 mod form;
 mod log_view;
+#[cfg(target_os = "macos")]
+mod mac_menu;
+mod menus;
 mod merge;
 mod ops;
 mod merge_view;
@@ -189,6 +192,12 @@ fn main() -> eframe::Result<()> {
                 b.with_x11();
             }));
         }
+    }
+    // On macOS there is no title bar of the system: the window's buttons stand in the program's
+    // own one (`mac_menu.rs`), and the menus are in the menu bar.
+    #[cfg(target_os = "macos")]
+    {
+        options.viewport = options.viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
