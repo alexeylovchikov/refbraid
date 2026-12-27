@@ -4675,12 +4675,12 @@ mod checkout_tests {
         app.checkout_branch(&b[1].0, b[1].1);
         settle(&mut app);
         assert_eq!(app.repo.as_ref().unwrap().state.head_branch.as_deref(), Some("side"));
-        // A shortcut of one's own is what the menus show.
-        assert_eq!(app.menu_line("commit"), "Commit…    Ctrl+K");
+        // A shortcut of one's own is what the menus show, written the way this system does it.
+        assert_eq!(app.menu_line("commit"), crate::keymap::shown("Commit…    Ctrl+K"));
         crate::keymap::set(&mut app.settings.keys, "commit", "Ctrl+Enter");
         crate::keymap::set(&mut app.settings.keys, "fetch", "");
-        assert_eq!((app.key_of("commit"), app.menu_line("fetch")), ("Ctrl+Enter".to_string(), "Fetch".to_string()));
-        assert_eq!(app.tip_with_key("Commit", "commit"), "Commit  (Ctrl+Enter)");
+        assert_eq!((app.key_of("commit"), app.menu_line("fetch")), (crate::keymap::shown("Ctrl+Enter").into_owned(), "Fetch".to_string()));
+        assert_eq!(app.tip_with_key("Commit", "commit"), crate::keymap::shown("Commit  (Ctrl+Enter)"));
         // Without a repository the actions that need one do nothing.
         app.close_repo_tab(&dir);
         app.run_action("commit");
