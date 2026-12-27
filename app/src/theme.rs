@@ -187,7 +187,6 @@ pub fn setup(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "C:/Windows/Fonts/seguisym.ttf",
         "/System/Library/Fonts/Apple Symbols.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     ]) {
         fonts
             .font_data
@@ -202,6 +201,13 @@ pub fn setup(ctx: &egui::Context) {
             .get_mut(&FontFamily::Monospace)
             .unwrap()
             .push("fallback".into());
+    }
+    // Apple Symbols has no crosses, ticks and circled letters (✕ ✔ ⓘ): they come from this one.
+    if let Some(data) = try_load(&["/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]) {
+        fonts.font_data.insert("fallback2".into(), Arc::new(FontData::from_owned(data)));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.get_mut(&family).unwrap().push("fallback2".into());
+        }
     }
     if let Some(data) = try_load(&[
         "/usr/share/fonts/jetbrains-mono-fonts/JetBrainsMono-Regular.ttf",
@@ -889,5 +895,20 @@ mod tests {
         // Every colour of the light palette's text reads on its background.
         assert!(!is_light());
         assert_eq!(adapt(Color32::from_rgb(1, 2, 3)), Color32::from_rgb(1, 2, 3));
+    }
+
+    /// The fonts every Mac has: a sign missing from all of them is drawn as a striped box.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_fonts_of_macos_have_the_signs_of_the_interface() {
+        let ctx = egui::Context::default();
+        setup(&ctx);
+        ctx.begin_pass(egui::RawInput::default());
+        for font in [FontId::proportional(13.0), FontId::monospace(13.0)] {
+            for c in "✕✖✓✔ⓘ⚠★●◆•…—→←↑↓↗↙↳⟲⟳⌘⌥⇧⌃⌂⋯".chars() {
+                assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "no {c} in {:?}", font.family);
+            }
+        }
+        ctx.end_pass().textures_delta.clear();
     }
 }

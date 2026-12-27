@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-RefBraid: a standalone desktop Git client (Log with branch tree and commit graph, commit panel, diffs, push/pull, merge-conflict resolution, AI commit messages) inspired by the Git tool window of JetBrains IDEs. Rust + eframe/egui, targets Linux (RPM, deb, AppImage), Windows and macOS (`.dmg`, built in CI only and not yet tried on a real Mac).
+RefBraid: a standalone desktop Git client (Log with branch tree and commit graph, commit panel, diffs, push/pull, merge-conflict resolution, AI commit messages) inspired by the Git tool window of JetBrains IDEs. Rust + eframe/egui, targets Linux (RPM, deb, AppImage), Windows and macOS (`.dmg`, not released for now; the screens have been looked at on a real Mac, daily work there has not been tried).
 
 All program code lives in `app/`. The repository root holds the licence (`LICENSE`, `THIRD-PARTY-NOTICES.md`), `README.md` and the CI pipeline.
 
@@ -22,7 +22,7 @@ cargo test graph::    # tests of one module; cargo test <test_name> for a single
 make release          # cargo build --release
 ```
 
-Tests of git operations use `testrepo.rs` (`TestRepo::new("tag")`: a throw-away repository with its own author, `git`, `write`, `commit`, `run` for a job's commands, `app`; it removes itself) — use it for new tests instead of building a repository by hand. CI is GitHub Actions (`.github/workflows/`): `ci.yml` builds and tests on Linux and Windows on every push and pull request (and on macOS when started by hand); `release.yml` runs on a `vX.Y.Z` tag, builds the installers through the same `packaging/build-*.sh` scripts (`GE_IN_CONTAINER=1` makes them build where they are instead of starting a container) and publishes them as a GitHub release with the changelog section of that version.
+Tests of git operations use `testrepo.rs` (`TestRepo::new("tag")`: a throw-away repository with its own author, `git`, `write`, `commit`, `run` for a job's commands, `app`; it removes itself) — use it for new tests instead of building a repository by hand. CI is GitHub Actions (`.github/workflows/`): `ci.yml` builds and tests on Linux, Windows and macOS on every push to main and every pull request; `release.yml` runs on a `vX.Y.Z` tag, builds the installers through the same `packaging/build-*.sh` scripts (`GE_IN_CONTAINER=1` makes them build where they are instead of starting a container) and publishes them as a GitHub release with the changelog section of that version.
 
 There is no lint/format configuration; the code is not rustfmt-default (long lines), so don't reformat files wholesale.
 
