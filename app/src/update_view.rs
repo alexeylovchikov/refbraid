@@ -113,22 +113,6 @@ impl App {
         }
     }
 
-    /// The line of the Help menu.
-    pub fn update_menu_item(&mut self, ui: &mut egui::Ui) {
-        let label = match self.update_found() {
-            Some(r) => trf("Update to {}…", &[&r.version]),
-            None => tr("Check for Updates…").to_string(),
-        };
-        if ui.button(label).on_hover_text(tr("Look on GitHub for a newer version of RefBraid")).clicked() {
-            if self.update_found().is_some() {
-                self.update.open = true;
-            } else {
-                self.check_for_updates(ui.ctx());
-            }
-            ui.close();
-        }
-    }
-
     /// Download the package, check it and install it with dnf, on a thread.
     fn start_install(&mut self, ctx: &egui::Context, r: Release, pack: Pack) {
         let (tx, rx) = std::sync::mpsc::channel();

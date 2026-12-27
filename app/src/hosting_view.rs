@@ -417,21 +417,6 @@ impl App {
         }
     }
 
-    /// Git → Create Pull Request…: for the current branch.
-    pub fn hosting_menu_item(&mut self, ui: &mut Ui) {
-        let Some(site) = self.site() else { return };
-        let head = self.repo.as_ref().and_then(|r| r.state.head_branch.clone());
-        let at = head.as_deref().and_then(|h| self.branch_on_remote(h, RefKind::Local));
-        let label = format!("{}…", trf("Create {}", &[&tr(site.kind.request())]));
-        let tip = if head.is_none() { tr("HEAD is detached: check out a branch first") } else { tr("Push the branch first") };
-        if ui.add_enabled(at.is_some(), egui::Button::new(label)).on_hover_text(tr("Ask to merge the current branch into another one on the hosting")).on_disabled_hover_text(tip).clicked() {
-            if let Some((remote, branch)) = at {
-                self.open_new_request(&remote, &branch);
-            }
-            ui.close();
-        }
-    }
-
     /// Whether the Push window may offer a request for this branch, and what it is called there.
     pub fn request_after_push(&self, remote: &str, branch: &str) -> Option<&'static str> {
         let site = self.site_of(remote)?;

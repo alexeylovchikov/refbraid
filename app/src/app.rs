@@ -4044,18 +4044,35 @@ impl App {
         }
     }
 
+    /// macOS: the menu bar of the system shows the main menus as they are now, and what was
+    /// chosen there is done. Behind an open window nothing can be chosen, as in the title bar.
+    #[cfg(target_os = "macos")]
+    fn system_menus(&mut self, ctx: &egui::Context) {
+        use crate::menus::{Cmd, Node};
+        if self.screenshot.is_some() {
+            return;
+        }
+        let free = !self.show_settings && self.dialog.is_none() && ctx.memory(|m| m.top_modal_layer().is_none());
+        let mut nodes = self.main_menus();
+        let mut settings = self.key_line("settings", Cmd::Settings);
+        if !free {
+            settings.enabled = false;
+            for n in &mut nodes {
+                if let Node::Menu { enabled, .. } = n {
+                    *enabled = false;
+                }
+            }
+        }
+        for cmd in crate::mac_menu::sync(ctx, nodes, settings) {
+            if free || cmd == Cmd::Exit {
+                self.run_menu(ctx, cmd);
+            }
+        }
+    }
+
     /// The shortcut of an action as it is now, for menus and hints ("" when it has none).
     pub fn key_of(&self, id: &str) -> String {
         crate::keymap::shown(&crate::keymap::binding(&self.settings.keys, id)).into_owned()
-    }
-
-    /// A menu line: the action's name and, after a gap, its shortcut.
-    pub fn menu_line(&self, id: &str) -> String {
-        let name = crate::keymap::action(id).map(|a| tr(a.name)).unwrap_or(id);
-        match self.key_of(id).as_str() {
-            "" => name.to_string(),
-            k => format!("{name}    {k}"),
-        }
     }
 
     /// A hint: the given words and the action's shortcut in brackets.
@@ -4098,6 +4115,8 @@ impl App {
             Self::take_pending_status(repo);
         }
         self.handle_keys(&ctx);
+        #[cfg(target_os = "macos")]
+        self.system_menus(&ctx);
         self.ask_before_quit(&ctx);
         self.take_dropped_patch(&ctx);
         if self.screenshot.is_none() && !self.settings.no_auto_refresh {
@@ -4676,10 +4695,10 @@ mod checkout_tests {
         settle(&mut app);
         assert_eq!(app.repo.as_ref().unwrap().state.head_branch.as_deref(), Some("side"));
         // A shortcut of one's own is what the menus show, written the way this system does it.
-        assert_eq!(app.menu_line("commit"), crate::keymap::shown("Commit…    Ctrl+K"));
+        assert_eq!(app.key_line("commit", crate::menus::Cmd::Commit).key, "Ctrl+K");
         crate::keymap::set(&mut app.settings.keys, "commit", "Ctrl+Enter");
         crate::keymap::set(&mut app.settings.keys, "fetch", "");
-        assert_eq!((app.key_of("commit"), app.menu_line("fetch")), (crate::keymap::shown("Ctrl+Enter").into_owned(), "Fetch".to_string()));
+        assert_eq!((app.key_of("commit"), app.key_line("fetch", crate::menus::Cmd::Fetch).key), (crate::keymap::shown("Ctrl+Enter").into_owned(), String::new()));
         assert_eq!(app.tip_with_key("Commit", "commit"), crate::keymap::shown("Commit  (Ctrl+Enter)"));
         // Without a repository the actions that need one do nothing.
         app.close_repo_tab(&dir);

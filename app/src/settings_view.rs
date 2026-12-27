@@ -952,6 +952,10 @@ impl App {
         ui.label(RichText::new(tr("Only the lines that are not valid UTF-8 are read this way; open diffs change after they are opened again.")).color(theme::TEXT_DIM()).size(12.0));
         ui.add_space(18.0);
         tint_palette(ui, &mut d.s);
+        // On macOS the window has no other title bar than the program's.
+        if cfg!(target_os = "macos") {
+            return;
+        }
         ui.add_space(18.0);
         ui.label(RichText::new(tr("Window title bar")).strong().color(theme::TEXT()));
         ui.label(
