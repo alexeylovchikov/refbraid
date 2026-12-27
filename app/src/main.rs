@@ -156,8 +156,7 @@ fn main() -> eframe::Result<()> {
         .with_app_id("refbraid")
         .with_inner_size([1600.0, 820.0])
         .with_min_inner_size([800.0, 480.0])
-        // Big enough for every place the system shows it; it is scaled down from this.
-        .with_icon(std::sync::Arc::new(integrate::icon_data(256)));
+        .with_icon(std::sync::Arc::new(integrate::window_icon()));
     // The window opens maximised when it was closed that way.
     if screenshot.is_none() && settings::Settings::load().maximized {
         viewport = viewport.with_maximized(true);

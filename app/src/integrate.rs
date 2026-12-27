@@ -153,6 +153,18 @@ fn padded_icon(size: u32) -> Vec<u8> {
     out
 }
 
+/// The icon of the running program: on macOS the Dock shows it as it is, so it needs the clear
+/// edges; elsewhere it fills the whole square.
+pub fn window_icon() -> IconData {
+    // Big enough for every place the system shows it; it is scaled down from this.
+    let size = 256;
+    if cfg!(target_os = "macos") {
+        IconData { rgba: padded_icon(size), width: size, height: size }
+    } else {
+        icon_data(size)
+    }
+}
+
 /// The file of a macOS application icon: a list of PNG pictures, each under the name of its
 /// size (`ic11`…`ic14` are the double-density ones).
 fn icns(picture: impl Fn(u32) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
@@ -450,6 +462,17 @@ pub fn uninstall() -> Result<String, String> {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_icon_has_clear_edges_on_macos_only() {
+        let icon = window_icon();
+        let seen = |x: u32, y: u32| icon.rgba[((y * icon.width + x) * 4 + 3) as usize] > 0;
+        let across: Vec<u32> = (0..icon.width).filter(|&x| seen(x, icon.height / 2)).collect();
+        let down: Vec<u32> = (0..icon.height).filter(|&y| seen(icon.width / 2, y)).collect();
+        let (first, last) = if cfg!(target_os = "macos") { (26, 229) } else { (0, 255) };
+        assert_eq!((across[0], across[across.len() - 1]), (first, last));
+        assert_eq!((down[0], down[down.len() - 1]), (first, last));
+    }
 
     #[test]
     fn stale_entries_are_taken_out() {
