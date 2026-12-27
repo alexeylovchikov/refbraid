@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # By hand (Actions → CI → Run workflow): the same jobs plus the tests on macOS.
+  # By hand: Actions → CI → Run workflow.
   workflow_dispatch:
 
 permissions:
@@ -78,12 +78,9 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-  # Only when started by hand: in a private repository a minute of a macOS runner is charged
-  # as ten minutes of a Linux one. Once the repository is public, the `if` can go.
   macos:
     name: macOS — build and test
     runs-on: macos-latest
-    if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
