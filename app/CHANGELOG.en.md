@@ -1,6 +1,15 @@
 # Changelog
 
-<!-- last-commit: db5545b60fad5ae2892d25919888c5fcd5c9925d -->
+<!-- last-commit: 968f38b8ab29ad3819529555e7db34e6ef8dd90b -->
+
+## 0.9.4 — 2026-12-27
+
+### New
+- **Menus in the macOS menu bar**: on a Mac the **File**, **Git**, **View** and **Help** menus are now in the menu bar of the system, and **Settings**, **About RefBraid** and **Quit RefBraid** are in the **RefBraid** menu there. The window no longer has a separate title bar of the system: its buttons stand in the program's own one.
+
+### Fixed
+- Fixed: on macOS the program's icon in the Dock was bigger than the icons of other programs.
+- Fixed: on macOS crosses, ticks and the information sign were shown as striped boxes.
 
 ## 0.9.3 — 2026-12-14
 
