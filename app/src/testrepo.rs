@@ -130,3 +130,56 @@ pub fn settle(app: &mut App) {
         app.poll_jobs();
     }
 }
+
+/// Frames of the real window, without a display: what a person does, and where texts are.
+pub struct Window {
+    pub ctx: eframe::egui::Context,
+    texts: Vec<(String, eframe::egui::Rect)>,
+}
+
+impl Window {
+    pub fn new() -> Window {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::setup(&ctx);
+        Window { ctx, texts: vec![] }
+    }
+
+    /// One frame with these events; notes the texts on the screen.
+    pub fn frame(&mut self, app: &mut App, events: Vec<eframe::egui::Event>) {
+        use eframe::egui::{Pos2, Rect, Shape, vec2};
+        fn walk(s: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                _ => {}
+            }
+        }
+        let input = eframe::egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 820.0))), events, ..Default::default() };
+        let mut out = self.ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        self.texts.clear();
+        for s in &out.shapes {
+            walk(&s.shape, s.clip_rect, &mut self.texts);
+        }
+    }
+
+    pub fn frames(&mut self, app: &mut App, n: usize) {
+        for _ in 0..n {
+            self.frame(app, vec![]);
+        }
+    }
+
+    /// Where a text that starts so is on the screen.
+    pub fn find(&self, text: &str) -> Option<eframe::egui::Rect> {
+        self.texts.iter().find(|t| t.0.trim_start().starts_with(text)).map(|t| t.1)
+    }
+
+    pub fn button(&mut self, app: &mut App, at: eframe::egui::Pos2, pressed: bool) {
+        use eframe::egui::{Event, PointerButton};
+        self.frame(app, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+
+    pub fn key(&mut self, app: &mut App, key: eframe::egui::Key, modifiers: eframe::egui::Modifiers) {
+        self.frame(app, vec![eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+    }
+}

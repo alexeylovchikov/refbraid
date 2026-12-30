@@ -1,5 +1,6 @@
 //! The Favorites panel: favourite repositories, optionally in groups (drag a repository onto a
-//! group to put it there, onto the free space below to take it out), each with its current
+//! group to put it there, onto the free space below to take it out; drag a group between the
+//! others to put them in the order wanted, onto one to put it inside), each with its current
 //! branch and what there is to push or pull. Clicking one makes it the open repository.
 //!
 //! The branch and counts are read by background threads, so a long list never slows the start
@@ -75,6 +76,30 @@ impl FavState {
 /// Dragged repository.
 #[derive(Clone)]
 struct FavDrag(PathBuf);
+
+/// A group (its id) being dragged.
+struct GroupDrag(String);
+
+/// Where a dragged group lands on the row of another one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drop {
+    Before,
+    Into,
+    After,
+}
+
+/// The upper part of a row puts the group before it, the lower part after it, the middle inside.
+/// After an open group there is what sits in it, so there the lower part means inside too.
+fn drop_at(r: Rect, y: f32, open: bool) -> Drop {
+    let part = (y - r.top()) / r.height();
+    if part < 0.3 {
+        Drop::Before
+    } else if part > 0.7 && !open {
+        Drop::After
+    } else {
+        Drop::Into
+    }
+}
 
 /// Read the branch, the push/pull counts and the number of changed files: a few quick
 /// local git commands, no network.
@@ -248,6 +273,53 @@ pub fn move_group(groups: &mut [FavGroup], name: &str, parent: &str) -> bool {
     true
 }
 
+/// Where the groups of one level stand in the list, in the order shown: those next to group
+/// `id`, or the ones at the top when there is no such group.
+fn level(groups: &[FavGroup], id: &str) -> Vec<usize> {
+    let parent = groups.iter().find(|g| g.id == id).filter(|g| !top_level(groups, g)).map(|g| g.parent.as_str());
+    (0..groups.len())
+        .filter(|&i| match parent {
+            Some(p) => groups[i].parent == p && !top_level(groups, &groups[i]),
+            None => top_level(groups, &groups[i]),
+        })
+        .collect()
+}
+
+/// Put group `name` just before or after group `by`, on its level; not next to itself or to a
+/// group inside it.
+pub fn place_group(groups: &mut Vec<FavGroup>, name: &str, by: &str, after: bool) -> bool {
+    let Some(target) = groups.iter().find(|g| g.id == by) else { return false };
+    let parent = if top_level(groups, target) { String::new() } else { target.parent.clone() };
+    if subtree(groups, name).contains(by) {
+        return false;
+    }
+    let Some(from) = groups.iter().position(|g| g.id == name) else { return false };
+    let mut g = groups.remove(from);
+    g.parent = parent;
+    let at = groups.iter().position(|x| x.id == by).map_or(groups.len(), |i| i + usize::from(after));
+    groups.insert(at, g);
+    true
+}
+
+/// Move group `name` one place up or down among the groups of its level.
+pub fn shift_group(groups: &mut [FavGroup], name: &str, down: bool) -> bool {
+    let row = level(groups, name);
+    let Some(k) = row.iter().position(|&i| groups[i].id == name) else { return false };
+    let Some(&other) = (if down { row.get(k + 1) } else { k.checked_sub(1).and_then(|k| row.get(k)) }) else { return false };
+    groups.swap(row[k], other);
+    true
+}
+
+/// Order the groups of the level of group `id` ("" = the top level) by name.
+pub fn sort_groups(groups: &mut [FavGroup], id: &str) {
+    let row = level(groups, id);
+    let mut sorted: Vec<FavGroup> = row.iter().map(|&i| groups[i].clone()).collect();
+    sorted.sort_by_cached_key(|g| g.name.to_lowercase());
+    for (i, g) in row.into_iter().zip(sorted) {
+        groups[i] = g;
+    }
+}
+
 /// Delete group `name`: what was in it, repositories and subgroups, goes to its parent.
 pub fn delete_group(groups: &mut Vec<FavGroup>, repos: &mut [FavRepo], name: &str) {
     let Some(g) = groups.iter().find(|g| g.id == name).cloned() else { return };
@@ -305,6 +377,14 @@ enum Action {
     /// A new group inside this one ("": at the top).
     NewGroup(String),
     MoveGroup { name: String, parent: String },
+    /// Put a group next to another one, on its level.
+    PlaceGroup { name: String, by: String, after: bool },
+    /// To the end of the top level.
+    GroupToEnd(String),
+    /// One place up or down among the groups of its level.
+    ShiftGroup { name: String, down: bool },
+    /// Order the groups of the level of this one by name ("": the top level).
+    SortGroups(String),
     AddCurrent,
     RemoveCurrent,
     Reveal(PathBuf),
@@ -553,7 +633,8 @@ impl App {
             return;
         }
         let list = rows(&self.settings.fav_repos, &self.settings.fav_groups);
-        let dragging = egui::DragAndDrop::has_payload_of_type::<FavDrag>(ui.ctx());
+        let dragging_group = egui::DragAndDrop::has_payload_of_type::<GroupDrag>(ui.ctx());
+        let dragging = dragging_group || egui::DragAndDrop::has_payload_of_type::<FavDrag>(ui.ctx());
         let mut u = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         u.set_clip_rect(rect);
         egui::ScrollArea::vertical().id_salt("fav_list").auto_shrink([false, false]).show(&mut u, |ui| {
@@ -568,24 +649,41 @@ impl App {
                         let g = self.settings.fav_groups[gi].clone();
                         let inside = subtree(&self.settings.fav_groups, &g.id);
                         let count = self.settings.fav_repos.iter().filter(|r| inside.contains(&r.group)).count();
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, GROUP_H), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, GROUP_H), Sense::click_and_drag());
+                        resp.dnd_set_drag_payload(GroupDrag(g.id.clone()));
                         let p = ui.painter();
-                        let hover_drop = resp.dnd_hover_payload::<FavDrag>().is_some();
+                        let x = r.left() + INDENT * depth as f32;
+                        // Another group over this row: where it would land.
+                        let open = !g.collapsed && (count > 0 || inside.len() > 1);
+                        let place = ui.input(|i| i.pointer.interact_pos()).map(|m| drop_at(r, m.y, open));
+                        let may_drop = |d: &GroupDrag| !subtree(&self.settings.fav_groups, &d.0).contains(&g.id);
+                        let group_over = place.filter(|_| resp.dnd_hover_payload::<GroupDrag>().is_some_and(|d| may_drop(&d)));
+                        if let Some(at @ (Drop::Before | Drop::After)) = group_over {
+                            let y = if at == Drop::Before { r.top() + 0.5 } else { r.bottom() - 0.5 };
+                            p.line_segment([pos2(x + 8.0, y), pos2(r.right() - 8.0, y)], Stroke::new(2.0, theme::ACCENT()));
+                        }
+                        let hover_drop = group_over == Some(Drop::Into) || resp.dnd_hover_payload::<FavDrag>().is_some();
                         if hover_drop {
                             p.rect_filled(r.shrink2(vec2(4.0, 1.0)), 4.0, theme::SELECT_INACTIVE());
                             p.rect_stroke(r.shrink2(vec2(4.0, 1.0)), 4.0, Stroke::new(1.0, theme::ACCENT()), egui::StrokeKind::Inside);
-                        } else if resp.hovered() {
+                        } else if resp.hovered() && !dragging {
                             p.rect_filled(r.shrink2(vec2(4.0, 1.0)), 4.0, theme::HOVER());
                         }
                         let cy = r.center().y;
-                        let x = r.left() + INDENT * depth as f32;
                         let chev = if g.collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
                         theme::paint_icon(p, Rect::from_center_size(pos2(x + 14.0, cy), vec2(11.0, 11.0)), chev, theme::TEXT_MID());
                         theme::paint_icon(p, Rect::from_center_size(pos2(x + 32.0, cy), vec2(15.0, 15.0)), Icon::Folder, theme::TEXT_MID());
                         let t = p.text(pos2(x + 46.0, cy), egui::Align2::LEFT_CENTER, &g.name, font.clone(), theme::TEXT());
                         p.text(pos2(t.right() + 7.0, cy), egui::Align2::LEFT_CENTER, format!("{count}"), small.clone(), theme::TEXT_DIM());
-                        if let Some(d) = resp.dnd_release_payload::<FavDrag>() {
+                        // Asking for a payload of the wrong type throws it away: the type comes first.
+                        let (repo, moved) = if dragging_group { (None, resp.dnd_release_payload::<GroupDrag>()) } else { (resp.dnd_release_payload::<FavDrag>(), None) };
+                        if let Some(d) = repo {
                             act = Some(Action::Move { from: d.0.clone(), group: g.id.clone(), before: None });
+                        } else if let Some(d) = moved {
+                            act = place.filter(|_| may_drop(&d)).map(|at| match at {
+                                Drop::Into => Action::MoveGroup { name: d.0.clone(), parent: g.id.clone() },
+                                _ => Action::PlaceGroup { name: d.0.clone(), by: g.id.clone(), after: at == Drop::After },
+                            });
                         } else if resp.clicked() {
                             act = Some(Action::Fold(gi));
                         }
@@ -593,6 +691,7 @@ impl App {
                         let inside_names = &inside;
                         let targets: Vec<(String, String)> = self.settings.fav_groups.iter().filter(|x| !inside_names.contains(&x.id)).map(|x| (x.id.clone(), group_path(&self.settings.fav_groups, &x.id))).collect();
                         let at_top = top_level(&self.settings.fav_groups, &g);
+                        let beside = level(&self.settings.fav_groups, &g.id);
                         resp.context_menu(|ui| {
                             ui.set_min_width(180.0);
                             if ui.button(tr("New Subgroup…")).clicked() {
@@ -614,6 +713,17 @@ impl App {
                                     act = Some(Action::MoveGroup { name: g.id.clone(), parent: String::new() });
                                 }
                             });
+                            ui.separator();
+                            if ui.add_enabled(beside.first() != Some(&gi), egui::Button::new(tr("Move Up"))).clicked() {
+                                act = Some(Action::ShiftGroup { name: g.id.clone(), down: false });
+                            }
+                            if ui.add_enabled(beside.last() != Some(&gi), egui::Button::new(tr("Move Down"))).clicked() {
+                                act = Some(Action::ShiftGroup { name: g.id.clone(), down: true });
+                            }
+                            if ui.add_enabled(beside.len() > 1, egui::Button::new(tr("Sort Groups by Name"))).on_hover_text(tr("Puts the groups of this level in alphabetical order; drag a group to give it another place")).clicked() {
+                                act = Some(Action::SortGroups(g.id.clone()));
+                            }
+                            ui.separator();
                             if ui.button(tr("Delete Group")).on_hover_text(tr("The repositories and groups in it move to the group above; nothing leaves Favorites")).clicked() {
                                 act = Some(Action::DeleteGroup(g.id.clone()));
                             }
@@ -777,17 +887,25 @@ impl App {
             let rest = ui.available_height().max(40.0);
             let (r, resp) = ui.allocate_exact_size(vec2(w, rest), Sense::click());
             if dragging {
-                let hover = resp.dnd_hover_payload::<FavDrag>().is_some();
+                let hover = resp.dnd_hover_payload::<FavDrag>().is_some() || resp.dnd_hover_payload::<GroupDrag>().is_some();
+                let hint = if dragging_group { tr("Drop here to put the group last") } else { tr("Drop here to take it out of the group") };
                 let zone = Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(r.width() - 16.0, 34.0));
                 ui.painter().rect_stroke(zone, 5.0, Stroke::new(1.0, if hover { theme::ACCENT() } else { theme::BORDER() }), egui::StrokeKind::Inside);
-                ui.painter().text(zone.center(), egui::Align2::CENTER_CENTER, tr("Drop here to take it out of the group"), FontId::proportional(12.0), if hover { theme::TEXT() } else { theme::TEXT_DIM() });
+                ui.painter().text(zone.center(), egui::Align2::CENTER_CENTER, hint, FontId::proportional(12.0), if hover { theme::TEXT() } else { theme::TEXT_DIM() });
             }
-            if let Some(d) = resp.dnd_release_payload::<FavDrag>() {
+            if dragging_group {
+                if let Some(d) = resp.dnd_release_payload::<GroupDrag>() {
+                    act = Some(Action::GroupToEnd(d.0.clone()));
+                }
+            } else if let Some(d) = resp.dnd_release_payload::<FavDrag>() {
                 act = Some(Action::Move { from: d.0.clone(), group: String::new(), before: None });
             }
             resp.context_menu(|ui| {
                 if ui.button(tr("New Group…")).clicked() {
                     act = Some(Action::NewGroup(String::new()));
+                }
+                if ui.add_enabled(level(&self.settings.fav_groups, "").len() > 1, egui::Button::new(tr("Sort Groups by Name"))).clicked() {
+                    act = Some(Action::SortGroups(String::new()));
                 }
                 if ui.add_enabled(current.as_ref().is_some_and(|p| !self.settings.is_fav_repo(p)), egui::Button::new(tr("Add the Open Repository"))).clicked() {
                     act = Some(Action::AddCurrent);
@@ -875,6 +993,26 @@ impl App {
                     self.unfold_fav_group(&parent);
                     self.save_settings();
                 }
+            }
+            Action::PlaceGroup { name, by, after } => {
+                if place_group(&mut self.settings.fav_groups, &name, &by, after) {
+                    self.save_settings();
+                }
+            }
+            Action::GroupToEnd(name) => {
+                let last = level(&self.settings.fav_groups, "").last().map(|&i| self.settings.fav_groups[i].id.clone());
+                if last.is_some_and(|by| place_group(&mut self.settings.fav_groups, &name, &by, true)) {
+                    self.save_settings();
+                }
+            }
+            Action::ShiftGroup { name, down } => {
+                if shift_group(&mut self.settings.fav_groups, &name, down) {
+                    self.save_settings();
+                }
+            }
+            Action::SortGroups(id) => {
+                sort_groups(&mut self.settings.fav_groups, &id);
+                self.save_settings();
             }
             Action::AddCurrent => self.add_current_to_favorites(),
             Action::RemoveCurrent => {
@@ -998,6 +1136,80 @@ mod tests {
         delete_group(&mut groups, &mut repos, "Work");
         assert_eq!((repos[0].group.as_str(), repos[1].group.as_str()), ("", ""));
         assert_eq!(groups.iter().find(|g| g.name == "Old").unwrap().parent, "");
+    }
+
+    #[test]
+    fn groups_take_the_order_given() {
+        let ids = |g: &[FavGroup]| rows(&[], g).iter().map(|r| if let Row::Group(i, d) = r { format!("{d}{}", g[*i].id) } else { String::new() }).collect::<Vec<_>>().join(" ");
+        let mut g = vec![group("sms", ""), group("b", "Work"), group("Work", ""), group("a", "Work"), group("Blood", "")];
+        assert_eq!(ids(&g), "0sms 0Work 1b 1a 0Blood");
+        // Up and down among the groups of the same level only; the ends stay where they are.
+        assert!(shift_group(&mut g, "Blood", false));
+        assert_eq!(ids(&g), "0sms 0Blood 0Work 1b 1a");
+        assert!(shift_group(&mut g, "b", true));
+        assert_eq!(ids(&g), "0sms 0Blood 0Work 1a 1b");
+        assert!(!shift_group(&mut g, "sms", false) && !shift_group(&mut g, "b", true) && !shift_group(&mut g, "gone", true));
+        // Next to a group of another level: the group goes to that level.
+        assert!(place_group(&mut g, "sms", "b", false));
+        assert_eq!(ids(&g), "0Blood 0Work 1a 1sms 1b");
+        assert!(place_group(&mut g, "a", "Work", true));
+        assert_eq!(ids(&g), "0Blood 0Work 1sms 1b 0a");
+        // Not next to itself or to a group inside it.
+        assert!(!place_group(&mut g, "Work", "Work", true) && !place_group(&mut g, "Work", "sms", true));
+        assert_eq!(ids(&g), "0Blood 0Work 1sms 1b 0a");
+        // By name, whatever the case, one level at a time.
+        sort_groups(&mut g, "");
+        assert_eq!(ids(&g), "0a 0Blood 0Work 1sms 1b");
+        sort_groups(&mut g, "b");
+        assert_eq!(ids(&g), "0a 0Blood 0Work 1b 1sms");
+    }
+
+    #[test]
+    fn a_dragged_group_lands_by_the_height_of_the_pointer() {
+        let r = Rect::from_min_size(pos2(0.0, 100.0), vec2(200.0, 26.0));
+        assert_eq!((drop_at(r, 102.0, false), drop_at(r, 113.0, false), drop_at(r, 124.0, false)), (Drop::Before, Drop::Into, Drop::After));
+        assert_eq!((drop_at(r, 102.0, true), drop_at(r, 124.0, true)), (Drop::Before, Drop::Into));
+    }
+
+    #[test]
+    fn groups_are_dragged_in_the_panel() {
+        let t = crate::testrepo::TestRepo::new("favdrag");
+        t.commit_file("a.txt", "a\n", "First");
+        let mut w = crate::testrepo::Window::new();
+        let mut app = App::new(&w.ctx, Some(t.dir.clone()), Some(t.dir.join("no-screenshot.png")));
+        app.settings.fav_repos.clear();
+        app.settings.fav_groups = ["Qdonor", "Qblood", "Qsms"].map(|n| group(n, "")).to_vec();
+        for g in &mut app.settings.fav_groups {
+            g.collapsed = true;
+        }
+        app.show_favorites = true;
+        w.frames(&mut app, 3);
+        // From the middle of one row to a place on another (or below them all).
+        let mut drag = |app: &mut App, from: &str, to: &str, dy: f32| {
+            let a = w.find(from).expect("the group's row").center();
+            let b = w.find(to).expect("the other row").center() + vec2(0.0, dy);
+            w.button(app, a, true);
+            for k in 1..=4 {
+                w.frame(app, vec![egui::Event::PointerMoved(a + (b - a) * (k as f32 / 4.0))]);
+            }
+            w.button(app, b, false);
+            w.frames(app, 2);
+        };
+        let order = |app: &App| app.settings.fav_groups.iter().map(|g| format!("{}<{}", g.id, g.parent)).collect::<Vec<_>>().join(" ");
+        drag(&mut app, "Qsms", "Qdonor", -10.0);
+        assert_eq!(order(&app), "Qsms< Qdonor< Qblood<");
+        drag(&mut app, "Qsms", "Qdonor", 10.0);
+        assert_eq!(order(&app), "Qdonor< Qsms< Qblood<");
+        drag(&mut app, "Qdonor", "Qblood", 60.0);
+        assert_eq!(order(&app), "Qsms< Qblood< Qdonor<");
+        drag(&mut app, "Qsms", "Qblood", 0.0);
+        assert_eq!(order(&app), "Qsms<Qblood Qblood< Qdonor<");
+        // A click still folds and unfolds.
+        let was = app.settings.fav_groups[2].collapsed;
+        let at = w.find("Qdonor").unwrap().center();
+        w.button(&mut app, at, true);
+        w.button(&mut app, at, false);
+        assert_ne!(app.settings.fav_groups[2].collapsed, was);
     }
 
     #[test]
