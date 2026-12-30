@@ -334,6 +334,8 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("Add the Open Repository", "Добавить открытый репозиторий"),
     ("Rename Group…", "Переименовать группу…"),
     ("Delete Group", "Удалить группу"),
+    ("Move Out of {}", "Вынести из группы {}"),
+    ("One level up, next to the group it is in now; a group can also be dragged onto any other one", "На уровень выше, рядом с группой, в которой она сейчас; группу можно и перетащить на любую другую"),
     ("Sort Groups by Name", "Упорядочить группы по имени"),
     ("Puts the groups of this level in alphabetical order; drag a group to give it another place", "Расставляет группы этого уровня по алфавиту; чтобы дать группе другое место, перетащите её"),
     ("Drop here to put the group last", "Отпустите здесь, чтобы поставить группу последней"),
