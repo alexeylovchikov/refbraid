@@ -720,6 +720,12 @@ impl App {
                             if ui.add_enabled(beside.last() != Some(&gi), egui::Button::new(tr("Move Down"))).clicked() {
                                 act = Some(Action::ShiftGroup { name: g.id.clone(), down: true });
                             }
+                            if !at_top {
+                                let up = self.settings.fav_groups.iter().find(|x| x.id == g.parent).map(|x| x.name.clone()).unwrap_or_default();
+                                if ui.button(trf("Move Out of {}", &[&up])).on_hover_text(tr("One level up, next to the group it is in now; a group can also be dragged onto any other one")).clicked() {
+                                    act = Some(Action::PlaceGroup { name: g.id.clone(), by: g.parent.clone(), after: true });
+                                }
+                            }
                             if ui.add_enabled(beside.len() > 1, egui::Button::new(tr("Sort Groups by Name"))).on_hover_text(tr("Puts the groups of this level in alphabetical order; drag a group to give it another place")).clicked() {
                                 act = Some(Action::SortGroups(g.id.clone()));
                             }
@@ -1185,7 +1191,7 @@ mod tests {
         app.show_favorites = true;
         w.frames(&mut app, 3);
         // From the middle of one row to a place on another (or below them all).
-        let mut drag = |app: &mut App, from: &str, to: &str, dy: f32| {
+        let drag = |app: &mut App, w: &mut crate::testrepo::Window, from: &str, to: &str, dy: f32| {
             let a = w.find(from).expect("the group's row").center();
             let b = w.find(to).expect("the other row").center() + vec2(0.0, dy);
             w.button(app, a, true);
@@ -1196,20 +1202,40 @@ mod tests {
             w.frames(app, 2);
         };
         let order = |app: &App| app.settings.fav_groups.iter().map(|g| format!("{}<{}", g.id, g.parent)).collect::<Vec<_>>().join(" ");
-        drag(&mut app, "Qsms", "Qdonor", -10.0);
+        drag(&mut app, &mut w, "Qsms", "Qdonor", -10.0);
         assert_eq!(order(&app), "Qsms< Qdonor< Qblood<");
-        drag(&mut app, "Qsms", "Qdonor", 10.0);
+        drag(&mut app, &mut w, "Qsms", "Qdonor", 10.0);
         assert_eq!(order(&app), "Qdonor< Qsms< Qblood<");
-        drag(&mut app, "Qdonor", "Qblood", 60.0);
+        drag(&mut app, &mut w, "Qdonor", "Qblood", 60.0);
         assert_eq!(order(&app), "Qsms< Qblood< Qdonor<");
-        drag(&mut app, "Qsms", "Qblood", 0.0);
+        drag(&mut app, &mut w, "Qsms", "Qblood", 0.0);
         assert_eq!(order(&app), "Qsms<Qblood Qblood< Qdonor<");
+        // A group two levels down, dragged onto the group at the top: it goes out of its parent.
+        app.settings.fav_groups = vec![group("Qinfo", ""), group("Qmodules", "Qinfo"), group("Qpackages", "Qmodules"), group("Qdonor", "")];
+        w.frames(&mut app, 2);
+        drag(&mut app, &mut w, "Qpackages", "Qinfo", 0.0);
+        assert_eq!(order(&app), "Qinfo< Qmodules<Qinfo Qpackages<Qinfo Qdonor<");
+        // The same from the menu: "Move Out of Qmodules".
+        app.settings.fav_groups[2].parent = "Qmodules".into();
+        w.frames(&mut app, 2);
+        let at = w.find("Qpackages").unwrap().center();
+        for pressed in [true, false] {
+            w.frame(&mut app, vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() }]);
+        }
+        w.frames(&mut app, 3);
+        let item = w.find(&trf("Move Out of {}", &[&"Qmodules"])).expect("the menu line").center();
+        w.button(&mut app, item, true);
+        w.button(&mut app, item, false);
+        w.frames(&mut app, 3);
+        assert_eq!(order(&app), "Qinfo< Qmodules<Qinfo Qpackages<Qinfo Qdonor<");
+        app.settings.fav_groups[3].collapsed = true;
+        w.frames(&mut app, 2);
         // A click still folds and unfolds.
-        let was = app.settings.fav_groups[2].collapsed;
+        let was = app.settings.fav_groups[3].collapsed;
         let at = w.find("Qdonor").unwrap().center();
         w.button(&mut app, at, true);
         w.button(&mut app, at, false);
-        assert_ne!(app.settings.fav_groups[2].collapsed, was);
+        assert_ne!(app.settings.fav_groups[3].collapsed, was);
     }
 
     #[test]
