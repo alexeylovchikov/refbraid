@@ -462,6 +462,7 @@ impl App {
             }
         };
         if show {
+            self.merges[i].go_first();
             self.merge_open = Some(path.to_string());
             self.merge_confirm = None;
         }
@@ -1052,11 +1053,16 @@ impl App {
                 ui.horizontal(|ui| {
                     let doc = &self.merges[i];
                     let text = !doc.no_text;
-                    if theme::icon_button_sized(ui, Icon::ChevronUp, tr("Previous conflict"), 24.0, false, text).clicked() {
+                    if theme::icon_button_sized(ui, Icon::ChevronUp, &format!("{}  (Shift+F7)", tr("Previous unresolved conflict")), 24.0, false, text).clicked() {
                         act = Some(MAct::Go(false));
                     }
-                    if theme::icon_button_sized(ui, Icon::ChevronDown, tr("Next conflict"), 24.0, false, text).clicked() {
+                    if theme::icon_button_sized(ui, Icon::ChevronDown, &format!("{}  (F7)", tr("Next unresolved conflict")), 24.0, false, text).clicked() {
                         act = Some(MAct::Go(true));
+                    }
+                    let blocks = text && doc.whole.is_none();
+                    let tip = if doc.collapse { tr("Show All Unchanged Lines") } else { tr("Collapse Unchanged Fragments") };
+                    if theme::icon_button_sized(ui, Icon::Collapse, tip, 24.0, doc.collapse && blocks, blocks).clicked() {
+                        act = Some(MAct::Fold);
                     }
                     if text {
                         divider(ui);
@@ -1123,7 +1129,12 @@ impl App {
                             } else {
                                 (crate::i18n::trf("{} of {} conflict(s) left", &[&left, &doc.conflicts()]), theme::TEXT_MID())
                             };
-                            ui.label(RichText::new(t).color(c).size(12.5));
+                            let t = RichText::new(t).color(c).size(12.5);
+                            if left == 0 || doc.whole.is_some() {
+                                ui.label(t);
+                            } else if ui.add(egui::Button::new(t)).on_hover_text(format!("{}  (F7)", tr("Next unresolved conflict"))).clicked() {
+                                act = Some(MAct::Go(true));
+                            }
                         }
                     });
                 });
@@ -1241,8 +1252,21 @@ impl App {
                 None => {}
             }
         }
+        // F7 / Shift+F7: through the conflicts still open.
+        if act.is_none() && self.merge_confirm.is_none() && !self.merges[i].no_text {
+            let (up, down) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::SHIFT, egui::Key::F7), i.consume_key(egui::Modifiers::NONE, egui::Key::F7)));
+            if up || down {
+                act = Some(MAct::Go(down));
+            }
+        }
         match act {
             None => {}
+            Some(MAct::Fold) => {
+                // The lines move: the conflict gone to last stays in view.
+                let d = &mut self.merges[i];
+                d.set_collapse(!d.collapse);
+                d.jump = d.cursor;
+            }
             Some(MAct::Apply) => {
                 let left = self.merges[i].unresolved();
                 self.merge_confirm = Some(left == 0);
@@ -1339,6 +1363,8 @@ enum MAct {
     All(bool),
     Simple,
     Go(bool),
+    /// Fold the lines without conflicts, or show them all.
+    Fold,
     /// Open the file in an external merge tool (None: none set up yet).
     External(Option<crate::settings::ExtTool>),
     Ai,
@@ -1365,11 +1391,12 @@ fn merge_columns(ui: &mut Ui, doc: &mut MergeDoc, colours: bool, search: Option<
             theme::paint_clipped(ui.painter(), pos2(x + w + 8.0, hr.center().y), sub, FontId::proportional(12.0), theme::TEXT_DIM(), (colw - NUM - w - 12.0).max(0.0));
         }
     }
-    let jump = doc.jump.take();
     let path = doc.path.clone();
     // The language of the file, for colouring ("" = plain text).
     let lang_path: &str = if colours && syntax::lang_for(&path).is_some() { &path } else { "" };
     let goal = search.filter(|s| s.go).and_then(|s| s.hits.get(s.current).copied());
+    // A search that goes to its hit has the last word on what is in view.
+    let jump = doc.jump.take().filter(|_| goal.is_none());
     // Long lines: the three columns scroll sideways together (bar at the bottom, Shift+wheel).
     let char_w = ui.painter().layout_no_wrap("0".repeat(20), FontId::monospace(13.0), theme::TEXT()).size().x / 20.0;
     let content = longest_line(doc) as f32 * char_w + 24.0;
@@ -1420,8 +1447,69 @@ fn merge_columns(ui: &mut Ui, doc: &mut MergeDoc, colours: bool, search: Option<
         let mut no = [1usize; 3];
         // What the lines above left open in each column (a comment, a long string).
         let mut st = [syntax::State::default(); 3];
-        for (si, seg) in doc.segs.iter_mut().enumerate() {
-            match seg {
+        for si in 0..doc.segs.len() {
+            let mut fold = doc.fold_of(si).filter(|f| matches!(&doc.segs[si], Seg::Same { orig, text } if merge::cut(orig, f.side.0, f.side.1).is_some() && merge::cut(text, f.mid.0, f.mid.1).is_some()));
+            if let (Some(f), Some(h)) = (fold, goal.filter(|h| h.seg == si)) {
+                // The search goes to a hidden line: show the block.
+                if matches!(&doc.segs[si], Seg::Same { text, .. } if h.line >= f.mid.0 && h.line < line_count(text) - f.mid.1) {
+                    doc.expanded.insert(si);
+                    fold = None;
+                }
+            }
+            let mut opened = false;
+            let mut edited: Option<(String, String)> = None;
+            match &mut doc.segs[si] {
+                Seg::Same { orig, text } if fold.is_some() => {
+                    let Some(f) = fold else { continue };
+                    let (Some(side), Some(mid)) = (merge::cut(orig, f.side.0, f.side.1), merge::cut(text, f.mid.0, f.mid.1)) else { continue };
+                    let (side_n, mid_n) = (line_count(orig).max(1), line_count(text).max(1));
+                    let side_marks = search.map(|s| s.marks_in(orig)).unwrap_or_default();
+                    let mid_marks = marks(si, 1);
+                    // The marks of one part, its lines counted from its start.
+                    let part_marks = |all: &[Mark], from: usize, n: usize| -> Vec<Mark> { all.iter().filter(|m| m.0 >= from && m.0 < from + n).map(|m| (m.0 - from, m.1, m.2, m.3)).collect() };
+                    let mut parts = [mid[0].to_string(), mid[2].to_string()];
+                    for (k, part) in [0usize, 2].into_iter().enumerate() {
+                        let (sn, mn) = if k == 0 { (f.side.0, f.mid.0) } else { (f.side.1, f.mid.1) };
+                        let (s0, m0) = if k == 0 { (0, 0) } else { (side_n - sn, mid_n - mn) };
+                        if sn > 0 {
+                            let (row, _) = ui.allocate_exact_size(vec2(w, sn.max(mn) as f32 * LH), Sense::hover());
+                            if goal.is_some_and(|h| h.line >= m0 && h.line < m0 + mn) {
+                                show_hit(ui, row, si, -(m0 as f32 * LH));
+                            }
+                            if ui.is_rect_visible(row) {
+                                let (sm, mm) = (part_marks(&side_marks, s0, sn), part_marks(&mid_marks, m0, mn));
+                                side_view(ui, col(row, 0), side[part], no[0] + s0, theme::TEXT_MID(), egui::Id::unique(("merge_fold_l", &path, si, k)), None, hs, Look { path: lang_path, st: st[0], marks: &sm });
+                                side_view(ui, col(row, 2), side[part], no[2] + s0, theme::TEXT_MID(), egui::Id::unique(("merge_fold_r", &path, si, k)), None, hs, Look { path: lang_path, st: st[2], marks: &sm });
+                                let c = col(row, 1);
+                                paint_numbers(ui, c, mn, no[1] + m0);
+                                if code_edit(ui, Rect::from_min_max(pos2(c.left() + NUM, c.top()), c.max), &mut parts[k], egui::Id::unique(("merge_fold", &path, si, k)), "", hs, Look { path: lang_path, st: st[1], marks: &mm }) {
+                                    edited = Some(Default::default());
+                                }
+                            }
+                            for (c, t) in [(0, side[part]), (1, mid[part]), (2, side[part])] {
+                                st[c] = end_state(&ctx, t, lang_path, st[c]);
+                            }
+                        }
+                        if k == 0 {
+                            // The hidden lines: a wavy line; click to show them.
+                            let (row, resp) = ui.allocate_exact_size(vec2(w, LH), Sense::click());
+                            if ui.is_rect_visible(row) {
+                                crate::commit_view::paint_fold(ui.painter(), row, side_n - f.side.0 - f.side.1, resp.hovered());
+                            }
+                            opened = resp.on_hover_text(tr("Click to show these lines")).clicked();
+                            for (c, t) in [(0, side[1]), (1, mid[1]), (2, side[1])] {
+                                st[c] = end_state(&ctx, t, lang_path, st[c]);
+                            }
+                        }
+                    }
+                    no[0] += side_n;
+                    no[2] += side_n;
+                    no[1] += mid_n;
+                    if edited.is_some() {
+                        let [head, tail] = parts;
+                        edited = Some((head, tail));
+                    }
+                }
                 Seg::Same { orig, text } => {
                     let side_n = line_count(orig).max(1);
                     let mid_n = line_count(text).max(1);
@@ -1527,6 +1615,12 @@ fn merge_columns(ui: &mut Ui, doc: &mut MergeDoc, colours: bool, search: Option<
                     no[2] += nr;
                     no[1] += if open { 0 } else { ch.result.as_deref().map(line_count).unwrap_or(0) };
                 }
+            }
+            if let Some((head, tail)) = edited {
+                doc.edit_folded(si, &head, &tail);
+            }
+            if opened {
+                doc.expanded.insert(si);
             }
         }
         ui.add_space(40.0);
@@ -1640,5 +1734,59 @@ mod tests {
         syntax::line(syntax::lang_for("a.rs").unwrap(), "/* open", &mut st);
         let job = code_job("still a comment", theme::TEXT(), "a.rs", st, &[]);
         assert_eq!(piece(&job, "still a comment").0, theme::syntax_color(syntax::Kind::Comment));
+    }
+
+    #[test]
+    fn goes_through_the_open_conflicts_and_folds_the_rest() {
+        let t = crate::testrepo::TestRepo::new("mergewin");
+        let file = |a: &str, b: &str| (1..=200).map(|i| match i { 100 => format!("{a}\n"), 180 => format!("{b}\n"), _ => format!("line {i}\n") }).collect::<String>();
+        t.commit_file("a.txt", &file("x", "y"), "First");
+        t.git(&["checkout", "-q", "-b", "other"]);
+        t.commit_file("a.txt", &file("theirs one", "theirs two"), "Theirs");
+        t.git(&["checkout", "-q", "-"]);
+        t.commit_file("a.txt", &file("ours one", "ours two"), "Ours");
+        let _ = std::process::Command::new("git").current_dir(&t.dir).args(["merge", "other"]).output();
+        let mut w = crate::testrepo::Window::new();
+        let mut app = App::new(&w.ctx, Some(t.dir.clone()), Some(t.dir.join("no-screenshot.png")));
+        let i = app.open_merge("a.txt", true).unwrap();
+        w.frames(&mut app, 30);
+        // Folded, both conflicts fit; three lines stay on each side of them.
+        assert!(w.find("ours one").is_some() && w.find("ours two").is_some());
+        assert!(w.find("line 97\nline 98\nline 99").is_some() && w.find("line 1\n").is_none());
+        // An edit next to a fold keeps the hidden lines.
+        let at = w.find("line 97\nline 98\nline 99").unwrap();
+        let mid = egui::pos2(800.0, at.top() + 4.0);
+        w.button(&mut app, mid, true);
+        w.button(&mut app, mid, false);
+        w.frame(&mut app, vec![egui::Event::Text("Z".into())]);
+        w.frames(&mut app, 2);
+        let text = app.merges[i].result_text();
+        assert_eq!((text.matches('Z').count(), text.replace('Z', "").matches("line ").count()), (1, 198), "{text}");
+        assert!(text.starts_with("line 1\nline 2\n"));
+        // A click on the wavy line shows what it hides.
+        let fold = w.find("76 ").or_else(|| w.find("73 ")).expect("the fold between the conflicts").center();
+        w.button(&mut app, fold, true);
+        w.button(&mut app, fold, false);
+        w.frames(&mut app, 2);
+        assert!(app.merges[i].expanded.contains(&2));
+        // Everything shown: F7 goes to the next conflict, Shift+F7 back.
+        app.merges[i].set_collapse(false);
+        app.merges[i].go_first();
+        w.frames(&mut app, 60);
+        assert!(w.find("ours one").is_some() && w.find("ours two").is_none());
+        w.key(&mut app, egui::Key::F7, egui::Modifiers::NONE);
+        w.frames(&mut app, 60);
+        assert!(w.find("ours one").is_none() && w.find("ours two").is_some());
+        w.key(&mut app, egui::Key::F7, egui::Modifiers::SHIFT);
+        w.frames(&mut app, 60);
+        assert!(w.find("ours one").is_some() && w.find("ours two").is_none());
+        // A resolved conflict is passed over.
+        if let Seg::Conflict(c) = &mut app.merges[i].segs[1] {
+            c.result = Some("done".into());
+        }
+        w.key(&mut app, egui::Key::F7, egui::Modifiers::NONE);
+        w.key(&mut app, egui::Key::F7, egui::Modifiers::NONE);
+        w.frames(&mut app, 60);
+        assert!(w.find("ours two").is_some());
     }
 }

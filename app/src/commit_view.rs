@@ -241,6 +241,26 @@ pub fn add_commit_flags(cmds: &mut [Vec<String>], flags: &[String]) {
     }
 }
 
+/// The line that stands for `n` hidden unchanged lines: wavy, with their number in the middle.
+pub(crate) fn paint_fold(p: &egui::Painter, rect: Rect, n: usize, hovered: bool) {
+    let cy = rect.center().y;
+    let col = if hovered { theme::TEXT_MID() } else { theme::TEXT_DIM() };
+    let mut pts = vec![];
+    let mut x = rect.left();
+    let mut up = true;
+    while x <= rect.right() {
+        pts.push(pos2(x, cy + if up { -2.0 } else { 2.0 }));
+        x += 6.0;
+        up = !up;
+    }
+    p.add(egui::Shape::line(pts, Stroke::new(1.0, col.gamma_multiply(0.6))));
+    let label = format!("  {n} {}  ", crate::i18n::plural(n, "unchanged line", "unchanged lines"));
+    let g = p.layout_no_wrap(label, FontId::proportional(11.5), col);
+    let lr = Rect::from_center_size(rect.center(), g.size() + vec2(4.0, 0.0));
+    p.rect_filled(lr, 3.0, theme::BG());
+    p.galley(lr.min + vec2(2.0, 0.0), g, col);
+}
+
 /// The search line of a text view: the field, the steps, "N of M" and the cross. `count` is
 /// (the current match, 1-based; how many). True when the line is to be closed.
 pub fn find_line(ui: &mut Ui, f: &mut crate::find::Find, hint: &str, count: (usize, usize)) -> bool {
@@ -2218,21 +2238,7 @@ impl App {
                                 Disp::Fold { from, to } => {
                                     // Hidden unchanged lines: a wavy line; click to show them.
                                     let resp = ui.interact(rect, ui.scope_id().with(("fold", from)), Sense::click());
-                                    let col = if resp.hovered() { theme::TEXT_MID() } else { theme::TEXT_DIM() };
-                                    let mut pts = vec![];
-                                    let mut x = rect.left();
-                                    let mut up = true;
-                                    while x <= rect.right() {
-                                        pts.push(pos2(x, cy + if up { -2.0 } else { 2.0 }));
-                                        x += 6.0;
-                                        up = !up;
-                                    }
-                                    p.add(egui::Shape::line(pts, Stroke::new(1.0, col.gamma_multiply(0.6))));
-                                    let label = format!("  {} unchanged line{}  ", to - from, if to - from == 1 { "" } else { "s" });
-                                    let g = p.layout_no_wrap(label, FontId::proportional(11.5), col);
-                                    let lr = Rect::from_center_size(rect.center(), g.size() + vec2(4.0, 0.0));
-                                    p.rect_filled(lr, 3.0, theme::BG());
-                                    p.galley(lr.min + vec2(2.0, 0.0), g, col);
+                                    paint_fold(&p, rect, to - from, resp.hovered());
                                     if resp.on_hover_text(tr("Click to show these lines")).clicked() {
                                         open_fold = Some(from);
                                     }
