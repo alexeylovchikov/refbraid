@@ -1,6 +1,13 @@
 # Changelog
 
-<!-- last-commit: 968f38b8ab29ad3819529555e7db34e6ef8dd90b -->
+<!-- last-commit: adb0c0a5238cf509f4c2955d821228e149e10063 -->
+
+## 0.9.5 — 2026-12-30
+
+### New
+- **The order of groups in Favorites**: a group can be dragged — onto the edge of another group's row to put it above or below, onto the middle of the row to put it inside, onto the free space under the list to put it last. The context menu of a group now has **Move Up**, **Move Down** and **Sort Groups by Name** (orders the groups of one level by name), and that of a subgroup has **Move Out of …**, which takes it one level up.
+- **Folding in the Merge Revisions window**: lines without conflicts are now folded, as in a diff, with three lines in sight around each conflict. A click on the wavy line shows the hidden lines, and the button next to the arrows shows the whole file.
+- The **Merge Revisions** window opens on the first unresolved conflict. `F7` and a click on the count of conflicts left go to the next one, `Shift+F7` goes to the previous one.
 
 ## 0.9.4 — 2026-12-27
 
