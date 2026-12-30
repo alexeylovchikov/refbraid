@@ -1,6 +1,11 @@
 # Changelog
 
-<!-- last-commit: adb0c0a5238cf509f4c2955d821228e149e10063 -->
+<!-- last-commit: aeaddb4e1162b4d41317e95c33c18b5dc3e5e29f -->
+
+## 0.9.6 — 2026-12-30
+
+### Fixed
+- Internal improvements with no visible changes.
 
 ## 0.9.5 — 2026-12-30
 
