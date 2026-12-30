@@ -22,7 +22,7 @@ cargo test graph::    # tests of one module; cargo test <test_name> for a single
 make release          # cargo build --release
 ```
 
-Tests of git operations use `testrepo.rs` (`TestRepo::new("tag")`: a throw-away repository with its own author, `git`, `write`, `commit`, `run` for a job's commands, `app`; it removes itself) — use it for new tests instead of building a repository by hand. CI is GitHub Actions (`.github/workflows/`): `ci.yml` builds and tests on Linux, Windows and macOS on every push to main and every pull request; `release.yml` runs on a `vX.Y.Z` tag, builds the installers through the same `packaging/build-*.sh` scripts (`GE_IN_CONTAINER=1` makes them build where they are instead of starting a container) and publishes them as a GitHub release with the changelog section of that version.
+Tests of git operations use `testrepo.rs` (`TestRepo::new("tag")`: a throw-away repository with its own author, `git`, `write`, `commit`, `run` for a job's commands, `app`; it removes itself) — use it for new tests instead of building a repository by hand. CI is GitHub Actions (`.github/workflows/`): `ci.yml` builds and tests on Linux, Windows and macOS on every push to main and every pull request; `release.yml` runs on a `vX.Y.Z` tag and builds the installers for Windows and Linux through the same `packaging/build-*.sh` scripts (`GE_IN_CONTAINER=1` makes them build where they are instead of starting a container); it publishes nothing (the `.dmg` is built on a Mac, see `make release-mac`).
 
 There is no lint/format configuration; the code is not rustfmt-default (long lines), so don't reformat files wholesale.
 
@@ -33,12 +33,15 @@ make bump-patch | bump-minor | bump-major | set-version V=x.y.z | bump-release
 make rpm-el10         # RPM built on this machine
 make rpm-el9 rpm-el8 deb windows appimage   # built in podman/docker containers
 make dist             # rpm-el10 + rpm-el9 + deb + windows + appimage, into app/dist/
-make macos            # the macOS .dmg — on a Mac only, not part of dist (release.yml builds it on a macOS runner)
+make macos            # the macOS .dmg — on a Mac only, not part of dist
+make release-mac      # on a Mac, on main: the whole release (BUMP=minor|major|x.y.z) — see below
 ```
 
 `make release-all` (`packaging/release.sh`, `BUMP=minor|major|x.y.z` for other than patch) requires a clean `app/`, raises the version, runs `Codex -p` with the `changelog` skill (`.Codex/skills/changelog/SKILL.md`) to add the new version's section to `app/CHANGELOG.md`, commits `[chore] Release version X…`, tags `vX`, then runs `make dist`; on failure before the commit it puts the version files back. `make changelog` runs only the changelog step.
 
 `app/CHANGELOG.md` is built into the binary (`include_str!` in `changelog.rs`, shown by Help → Changelog) and a test requires its first section to be the current `Cargo.toml` version — so a version bump without a changelog section fails `cargo test`. The window renders only the Markdown subset the skill describes; the `<!-- last-commit: … -->` marker records the last commit already covered.
+
+`make release-mac` does a release from a Mac in one go: `release.sh` (version, changelog, commit, tag), a push of `main` and the tag, then `packaging/publish-from-mac.sh`: the `.dmg` is built and checked here (`build-macos.sh`, `check-macos.sh`), the other installers come from the `release.yml` run of the tag, and all of them are published together with `SHA256SUMS.txt`. After a failure in the second half `make publish-mac` repeats it. It needs `gh`, `claude` and rustup (one kept apart in `~/.cache/refbraid-rust` is found too).
 
 The version is written in four places (`Cargo.toml`, `Cargo.lock`, `packaging/windows/refbraid.rc`, and the RPM spec's release number); the Windows MSI (`packaging/windows/refbraid.wxs`, built with `wixl`) gets it on the command line, and `build-windows.sh` writes it (`x.y.z.0`) into the MSI's File table for `refbraid.exe` with `msibuild`, since `wixl` leaves it empty and an update then could lose the program file. Never edit them by hand — `packaging/set-version.sh` (behind the `make bump-*` targets) keeps them in sync.
 
