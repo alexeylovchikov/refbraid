@@ -2,6 +2,7 @@
 //! (yours / theirs) and the result the person (or an AI agent) puts together.
 
 use crate::git::{self, Operation};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Rules the AI agent follows when it resolves conflicts (Settings → Merge Conflicts).
@@ -76,6 +77,39 @@ pub struct MergeDoc {
     /// The conflict (index into `segs`) to bring into view, and the last one gone to.
     pub jump: Option<usize>,
     pub cursor: Option<usize>,
+    /// Hide the lines without conflicts, except a few next to each one.
+    pub collapse: bool,
+    /// The blocks (indexes into `segs`) opened by a click, and what is hidden in the others.
+    pub expanded: HashSet<usize>,
+    folds: HashMap<usize, Fold>,
+}
+
+/// Lines left in sight around a conflict when the rest is folded.
+const FOLD_CONTEXT: usize = 3;
+
+/// The folded middle of a block both sides agree on: how many lines stay in sight above and
+/// below it, in the sides and in the result (they part when the result is edited there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub side: (usize, usize),
+    pub mid: (usize, usize),
+}
+
+/// Text cut into its first `head` lines, its last `tail` lines and what is between them. The
+/// line ends at the cuts belong to no part. None when nothing is left between.
+pub fn cut(text: &str, head: usize, tail: usize) -> Option<[&str; 3]> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let n = starts.len();
+    if head + tail >= n {
+        return None;
+    }
+    let to = |line: usize| if line == n { text.len() } else { starts[line] - 1 };
+    Some([
+        if head == 0 { "" } else { &text[..to(head)] },
+        &text[starts[head]..to(n - tail)],
+        if tail == 0 { "" } else { &text[starts[n - tail]..] },
+    ])
 }
 
 /// Split text into lines without line ends.
@@ -197,6 +231,60 @@ impl MergeDoc {
         }
     }
 
+    /// Go to the first conflict still open (when the window opens).
+    pub fn go_first(&mut self) {
+        self.cursor = None;
+        self.jump = self.next_open(true);
+        self.cursor = self.jump;
+    }
+
+    /// Fold the lines without conflicts, or show them all.
+    pub fn set_collapse(&mut self, on: bool) {
+        self.collapse = on;
+        self.expanded.clear();
+        self.folds.clear();
+    }
+
+    /// What is hidden in block `si`. A block edited in the result before it was folded stays
+    /// open, so that no edit goes out of sight.
+    pub fn fold_of(&mut self, si: usize) -> Option<Fold> {
+        if !self.collapse || self.expanded.contains(&si) {
+            return None;
+        }
+        let Some(Seg::Same { orig, text }) = self.segs.get(si) else { return None };
+        if let Some(f) = self.folds.get(&si) {
+            return Some(*f);
+        }
+        let head = if si == 0 { 0 } else { FOLD_CONTEXT };
+        let tail = if si + 1 == self.segs.len() { 0 } else { FOLD_CONTEXT };
+        if text != orig || line_count(orig) <= head + tail + 1 {
+            return None;
+        }
+        let f = Fold { side: (head, tail), mid: (head, tail) };
+        self.folds.insert(si, f);
+        Some(f)
+    }
+
+    /// The lines in sight above and below the fold of block `si` were edited in the result.
+    pub fn edit_folded(&mut self, si: usize, head: &str, tail: &str) {
+        let Some(f) = self.folds.get_mut(&si) else { return };
+        let Some(Seg::Same { text, .. }) = self.segs.get_mut(si) else { return };
+        let Some([_, hidden, _]) = cut(text, f.mid.0, f.mid.1) else { return };
+        let mut out = String::with_capacity(text.len() + 16);
+        if f.mid.0 > 0 {
+            out.push_str(head);
+            out.push('\n');
+            f.mid.0 = head.split('\n').count();
+        }
+        out.push_str(hidden);
+        if f.mid.1 > 0 {
+            out.push('\n');
+            out.push_str(tail);
+            f.mid.1 = tail.split('\n').count();
+        }
+        *text = out;
+    }
+
     pub fn parse(path: &str, text: &str) -> MergeDoc {
         let mut doc = MergeDoc {
             path: path.to_string(),
@@ -214,6 +302,9 @@ impl MergeDoc {
             no_text: false,
             jump: None,
             cursor: None,
+            collapse: true,
+            expanded: HashSet::new(),
+            folds: HashMap::new(),
         };
         #[derive(PartialEq)]
         enum St {
@@ -681,5 +772,49 @@ mod tests {
     fn cleans_fences() {
         assert_eq!(clean_answer("```python\nx = 1\n```"), "x = 1");
         assert_eq!(clean_answer("Here it is:\n```\nx\ny\n```\n"), "x\ny");
+    }
+
+    #[test]
+    fn folds_the_lines_without_conflicts() {
+        let run = |name: &str, n: usize| (1..=n).map(|i| format!("{name}{i}\n")).collect::<String>();
+        let conflict = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\n";
+        let text = format!("{}{conflict}{}{conflict}{}{conflict}{}", run("a", 10), run("b", 20), run("c", 7), run("d", 9));
+        let mut d = MergeDoc::parse("a.txt", &text);
+        // Nothing is kept at the ends of the file; a short run stays whole.
+        assert_eq!(d.fold_of(0).unwrap().side, (0, 3));
+        assert_eq!(d.fold_of(2).unwrap().side, (3, 3));
+        assert_eq!(d.fold_of(4), None);
+        assert_eq!(d.fold_of(6).unwrap().side, (3, 0));
+        assert_eq!(d.fold_of(1), None);
+        assert_eq!(cut("1\n2\n3\n4\n5", 1, 2), Some(["1", "2\n3", "4\n5"]));
+        assert_eq!(cut("1\n2\n3", 0, 1), Some(["", "1\n2", "3"]));
+        assert_eq!(cut("1\n2", 1, 1), None);
+        // Editing next to the fold leaves the hidden lines as they are, and hidden.
+        let before = d.result_text();
+        d.edit_folded(2, "b1\nnew\nb2\nb3", "b20");
+        assert_eq!(d.fold_of(2), Some(Fold { side: (3, 3), mid: (4, 1) }));
+        assert_eq!(d.result_text(), before.replace("b1\n", "b1\nnew\n").replace("b18\nb19\nb20", "b20"));
+        // At the end of the file there is no tail to add.
+        d.edit_folded(6, "D1\nd2\nd3", "");
+        assert!(d.result_text().ends_with("D1\nd2\nd3\nd4\nd5\nd6\nd7\nd8\nd9\n"));
+        // Shown and folded again: the edited blocks stay in sight.
+        d.set_collapse(false);
+        assert_eq!(d.fold_of(0), None);
+        d.set_collapse(true);
+        assert!(d.fold_of(0).is_some() && d.fold_of(2).is_none() && d.fold_of(6).is_none());
+        d.expanded.insert(0);
+        assert_eq!(d.fold_of(0), None);
+    }
+
+    #[test]
+    fn opens_on_the_first_conflict_left() {
+        let mut d = MergeDoc::parse("a.txt", "x\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> b\ny\n<<<<<<< HEAD\n3\n=======\n4\n>>>>>>> b\n");
+        d.go_first();
+        assert_eq!((d.jump, d.cursor), (Some(1), Some(1)));
+        if let Seg::Conflict(c) = &mut d.segs[1] {
+            c.result = Some("1".into());
+        }
+        d.go_first();
+        assert_eq!(d.jump, Some(3));
     }
 }
