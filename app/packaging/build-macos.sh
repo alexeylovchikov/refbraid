@@ -13,13 +13,22 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 export PATH="$HOME/.cargo/bin:$PATH"
+# A Rust of its own for these builds, where the one of the system (Homebrew) has no Intel part:
+# rustup installed with RUSTUP_HOME and CARGO_HOME in this folder.
+own="${REFBRAID_RUST:-$HOME/.cache/refbraid-rust}"
+if ! command -v rustup >/dev/null 2>&1 && [ -x "$own/cargo/bin/rustup" ]; then
+  export RUSTUP_HOME="$own/rustup" PATH="$own/cargo/bin:$PATH"
+fi
+command -v rustup >/dev/null 2>&1 || { echo "rustup is needed to build for Intel and Apple silicon: https://rustup.rs" >&2; exit 1; }
+# The home folder of whoever builds stays out of the program.
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=/build"
 # The oldest macOS the program starts on (11 is the first one for Apple silicon).
 export MACOSX_DEPLOYMENT_TARGET=11.0
 out="${CARGO_TARGET_DIR:-$PWD/target}"
 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --target aarch64-apple-darwin
-cargo build --release --target x86_64-apple-darwin
+cargo build --release --locked --target aarch64-apple-darwin
+cargo build --release --locked --target x86_64-apple-darwin
 
 stage="$out/macos"
 app="$stage/RefBraid.app"
